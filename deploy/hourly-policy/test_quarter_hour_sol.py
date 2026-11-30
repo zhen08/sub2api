@@ -33,10 +33,11 @@ class QuarterHourSolTests(unittest.TestCase):
 
     def test_threshold_and_tier_priority(self):
         for quarter_tokens, half_tokens, hourly_tokens, expected in (
-            (5_000_000, 0, 0, 'original'),
-            (5_000_001, 0, 0, 'sol'),
-            (6_000_000, 10_000_001, 0, 'terra'),
-            (6_000_000, 10_000_001, 60_000_001, 'luna'),
+            (5_000_001, 0, 0, 'original'),
+            (10_000_000, 0, 0, 'original'),
+            (10_000_001, 0, 0, 'sol'),
+            (11_000_000, 20_000_001, 0, 'terra'),
+            (11_000_000, 20_000_001, 60_000_001, 'luna'),
         ):
             with self.subTest(expected=expected):
                 plan = c.plan({}, 100, {9: hourly_tokens}, [], {9: 'original'},
@@ -45,20 +46,20 @@ class QuarterHourSolTests(unittest.TestCase):
                 self.assertEqual(plan['users']['9']['level'], expected)
                 if expected == 'sol':
                     transition, = plan['transitions']
-                    self.assertEqual(transition['reason'], 'quarter_hour_tokens_gt_5000000')
+                    self.assertEqual(transition['reason'], 'quarter_hour_tokens_gt_10000000')
                     self.assertEqual(transition['quarter_hour_tokens'], quarter_tokens)
         for level in ('terra', 'luna'):
             plan = c.plan({'9': {'level': level, 'last': 100}}, 100, {}, [], {9: level},
-                          quarter_slot=405, quarter_totals={9: 5_000_001})
+                          quarter_slot=405, quarter_totals={9: 10_000_001})
             self.assertEqual(plan['ops'], [])
 
     def test_recovery_uses_complete_hours_and_can_be_committed(self):
         users = {'9': {'level': 'sol', 'last': 100, 'last_quarter_slot': 403}}
         plan = c.plan(users, 100, {}, [], {9: 'sol'},
-                      quarter_slot=404, quarter_totals={9: 5_000_001})
+                      quarter_slot=404, quarter_totals={9: 10_000_001})
         self.assertEqual(plan['users']['9']['recovery_from_hour'], 102)
         repeat = c.plan(plan['users'], 100, {}, [], {9: 'sol'},
-                        quarter_slot=404, quarter_totals={9: 6_000_000})
+                        quarter_slot=404, quarter_totals={9: 11_000_000})
         self.assertEqual(repeat['users'], plan['users'])
         for hour in range(101, 110):
             plan = c.plan(plan['users'], hour, {}, [], {9: 'sol'},
@@ -100,7 +101,7 @@ class QuarterHourSolTests(unittest.TestCase):
             api.put = lost_response
             options = dict(terra_half_hour=True, half_slot=202, half_collector=doc,
                            sol_quarter_hour=True, quarter_slot=404,
-                           quarter_collector=lambda slot: doc(slot, 5_000_001))
+                           quarter_collector=lambda slot: doc(slot, 10_000_001))
             with self.assertRaises(OSError):
                 c.run(api, store, 100, doc, apply=True, **options)
             saved = store.load()
