@@ -15,8 +15,6 @@ import urllib.parse
 
 
 LUNA_HOURLY_TOKEN_THRESHOLD = 60_000_000
-TERRA_HALF_HOUR_TOKEN_THRESHOLD = 20_000_000
-SOL_QUARTER_HOUR_TOKEN_THRESHOLD = 10_000_000
 
 
 class PolicyError(Exception):
@@ -124,7 +122,7 @@ def plan(users, hour, totals, keys, policies, luna_enabled=True, terra_enabled=T
         half_escalated = False
         if terra_half_hour and half_slot > old.get('last_half_slot', -1):
             nxt['last_half_slot'] = half_slot
-            if terra_enabled and half_totals.get(int(uid), 0) > TERRA_HALF_HOUR_TOKEN_THRESHOLD and nxt['level'] != 'luna':
+            if terra_enabled and half_totals.get(int(uid), 0) > 10_000_000 and nxt['level'] != 'luna':
                 nxt.update(level='terra', low=0, low_windows=[], recovery_from_hour=half_slot//2+1)
                 half_escalated = True
         terra_relaxing = not terra_enabled and old.get('level') == 'terra' and nxt['level'] == 'full'
@@ -134,7 +132,7 @@ def plan(users, hour, totals, keys, policies, luna_enabled=True, terra_enabled=T
         if quarter_totals is not None and quarter_slot > old.get('last_quarter_slot', -1):
             nxt['last_quarter_slot'] = quarter_slot
             quarter_tokens = quarter_totals.get(int(uid), 0)
-            if quarter_tokens > SOL_QUARTER_HOUR_TOKEN_THRESHOLD and not (terra_relaxing or relaxing) and nxt['level'] in ('original', 'full', 'sol'):
+            if quarter_tokens > 5_000_000 and not (terra_relaxing or relaxing) and nxt['level'] in ('original', 'full', 'sol'):
                 # Keep a stronger cap if current quarter usage interrupts recovery.
                 level = current if current in ('terra', 'luna') else 'sol'
                 nxt.update(level=level, low=0, low_windows=[], recovery_from_hour=quarter_slot // 4 + 1)
@@ -146,8 +144,8 @@ def plan(users, hour, totals, keys, policies, luna_enabled=True, terra_enabled=T
         level = nxt['level']
         if level != current:
             tokens = totals.get(int(uid), 0)
-            reason = (f'half_hour_tokens_gt_{TERRA_HALF_HOUR_TOKEN_THRESHOLD}' if half_escalated else
-                      f'quarter_hour_tokens_gt_{SOL_QUARTER_HOUR_TOKEN_THRESHOLD}' if quarter_limited else
+            reason = ('half_hour_tokens_gt_10000000' if half_escalated else
+                      'quarter_hour_tokens_gt_5000000' if quarter_limited else
                       'automatic_terra_suspended' if terra_relaxing else
                       'automatic_luna_suspended' if relaxing else
                       f'tokens_gt_{LUNA_HOURLY_TOKEN_THRESHOLD}' if luna_enabled and tokens > LUNA_HOURLY_TOKEN_THRESHOLD else
