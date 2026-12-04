@@ -52,7 +52,7 @@ func TestOpenAIUserModelPolicyBridgeFinalDispatchMetadata(t *testing.T) {
 	ctx := WithOpenAIUserModelPolicy(context.Background(), 17, nil)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
-	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, func([]byte) error { return nil })
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, nil, func([]byte) error { return nil })
 	require.NoError(t, err)
 	require.Equal(t, "gpt-6-luna", gjson.GetBytes(upstream.lastBody, "model").String())
 	require.Equal(t, "gpt-6-luna", result.UpstreamModel)
@@ -87,7 +87,7 @@ func TestOpenAIUserModelPolicyBridgeFinalDispatchFailureUsesSentModel(t *testing
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
 
-	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, func([]byte) error { return nil })
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, nil, func([]byte) error { return nil })
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.Equal(t, "gpt-6-luna", gjson.GetBytes(upstream.lastBody, "model").String())
@@ -127,7 +127,7 @@ func TestOpenAIUserModelPolicyBridgeFinalDispatchResponseFailedUsesSentModel(t *
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
 
-	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, func([]byte) error { return nil })
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "", "", "", "", 1, nil, func([]byte) error { return nil })
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.Equal(t, "gpt-6-luna", gjson.GetBytes(upstream.lastBody, "model").String())
@@ -156,7 +156,7 @@ func TestOpenAIUserModelPolicyBridgeFinalDispatchPreservesImageBillingModel(t *t
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
 
-	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "gpt-image-2", "1K", "", "", 1, func([]byte) error { return nil })
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, account, "stub", payload, len(payload), "gpt-6-astra", "gpt-image-2", "1K", "", "", 1, nil, func([]byte) error { return nil })
 	require.NoError(t, err)
 	require.Equal(t, 1, result.ImageCount)
 	require.Equal(t, "gpt-6-luna", result.UpstreamModel)
