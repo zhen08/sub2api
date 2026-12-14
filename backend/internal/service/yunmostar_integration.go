@@ -22,6 +22,7 @@ const YunMoStarSource = "yunmostar"
 const YunMoStarPermissionClaude = "claude"
 const YunMoStarClientCodex = "codex"
 const YunMoStarClientClaudeCode = "claude_code"
+const YunMoStarClientDeepSeek = "deepseek"
 const YunMoStarClientGemini = "gemini"
 
 var (
@@ -140,7 +141,8 @@ func normalizeYunMoStarInput(input YunMoStarRelayKeyInput) (YunMoStarRelayKeyInp
 
 func yunMoStarClientPermission(clientType string) (string, bool) {
 	switch clientType {
-	case YunMoStarClientCodex:
+	// DeepSeek uses the OpenAI-compatible HTTP gateway with a dedicated group.
+	case YunMoStarClientCodex, YunMoStarClientDeepSeek:
 		return PlatformOpenAI, true
 	case YunMoStarClientClaudeCode:
 		return YunMoStarPermissionClaude, true
@@ -157,6 +159,8 @@ func (s *YunMoStarIntegrationService) clientGroupPolicy(clientType string) (grou
 		return s.config.CodexGroupID, PlatformOpenAI, nil
 	case YunMoStarClientClaudeCode:
 		return s.config.ClaudeCodeGroupID, PlatformAnthropic, nil
+	case YunMoStarClientDeepSeek:
+		return s.config.DeepSeekGroupID, PlatformDeepseek, nil
 	case YunMoStarClientGemini:
 		return s.config.GeminiGroupID, PlatformGemini, nil
 	case "":

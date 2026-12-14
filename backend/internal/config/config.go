@@ -138,6 +138,7 @@ func (c *Config) SimpleModeGroupIsolationEnabled() bool {
 type YunMoStarIntegrationConfig struct {
 	CodexGroupID      int64 `mapstructure:"codex_group_id"`
 	ClaudeCodeGroupID int64 `mapstructure:"claude_code_group_id"`
+	DeepSeekGroupID   int64 `mapstructure:"deepseek_group_id"`
 	GeminiGroupID     int64 `mapstructure:"gemini_group_id"`
 }
 
@@ -2608,6 +2609,7 @@ func setDefaults() {
 	viper.SetDefault("yunmostar_integration.codex_group_id", 0)
 	viper.SetDefault("yunmostar_integration.claude_code_group_id", 0)
 	viper.SetDefault("yunmostar_integration.gemini_group_id", 0)
+	viper.SetDefault("yunmostar_integration.deepseek_group_id", 0)
 
 	// API Key auth cache
 	viper.SetDefault("api_key_auth_cache.l1_size", 65535)

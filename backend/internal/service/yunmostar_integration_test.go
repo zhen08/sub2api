@@ -64,6 +64,7 @@ func TestYunMoStarClientGroupPolicyUsesExplicitMappings(t *testing.T) {
 		CodexGroupID:      6,
 		ClaudeCodeGroupID: 5,
 		GeminiGroupID:     7,
+		DeepSeekGroupID:   8,
 	}}
 	tests := []struct {
 		client   string
@@ -73,6 +74,7 @@ func TestYunMoStarClientGroupPolicyUsesExplicitMappings(t *testing.T) {
 		{YunMoStarClientCodex, 6, PlatformOpenAI},
 		{YunMoStarClientClaudeCode, 5, PlatformAnthropic},
 		{YunMoStarClientGemini, 7, PlatformGemini},
+		{YunMoStarClientDeepSeek, 8, PlatformDeepseek},
 		{"", 6, PlatformOpenAI},
 	}
 	for _, tt := range tests {
