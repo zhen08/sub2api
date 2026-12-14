@@ -24,6 +24,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamFinalized(request *http.Request, 
 			return response, finalBody, finalModel, err
 		}
 	}
+	// Compress only what goes over the wire, after every step that reads or
+	// rewrites the body (including plugins) has run.
+	if err := applyCodexRequestCompression(request, account); err != nil {
+		return nil, finalBody, finalModel, err
+	}
 	response, err := s.httpUpstream.Do(request, proxyURL, account.ID, account.Concurrency)
 	return response, finalBody, finalModel, err
 }
