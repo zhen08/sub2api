@@ -72,15 +72,17 @@ func clampUserOpenAIModel(level, model string) string {
 	}
 	// Policy ranks are explicit, not model version ordering. Legacy Luna is
 	// below the Terra cap but above the GPT-6 Luna cap.
+	const astraRank = 5
 	rank := map[string]int{
-		"gpt-6.2-astra": 4, "gpt-6.2-sol": 4, "gpt-6.1-sol": 4,
-		"gpt-6-astra": 4, "gpt-6-sol": 4, "gpt-5.6-sol": 4, "gpt-5.6-terra": 4,
+		"gpt-6.3-astra": astraRank, "gpt-6.2-astra": astraRank, "gpt-6-astra": astraRank,
+		"gpt-6.2-sol": 4, "gpt-6.1-sol": 4, "gpt-6-sol": 4,
+		"gpt-5.6-sol": 4, "gpt-5.6-terra": 4,
 		"gpt-6.1-terra": 3, "gpt-5.6-luna": 2, "gpt-6-luna": 1,
 	}[canonical]
 	if rank == 0 {
 		return model
 	}
-	if level == "sol" && (canonical == "gpt-6.2-astra" || canonical == "gpt-6-astra") {
+	if level == "sol" && rank == astraRank {
 		return "gpt-6.2-sol"
 	}
 	// "terra" remains the persisted/API label for the GPT-6.1 Terra cap.

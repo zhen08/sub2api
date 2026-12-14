@@ -20,6 +20,7 @@ import (
 func TestIndependentPolicyFinalGateMetadata(t *testing.T) {
 	for _, tc := range []struct{ request, upstream string }{
 		{"openai/GPT-6", "gpt-6-astra"},
+		{"gpt-6.3-astra", "gpt-6.3-astra"},
 		{"gpt-6-sol", "gpt-6-sol"},
 		{"gpt-6.1-sol", "gpt-6.1-sol"},
 		{"gpt-6.1-terra", "gpt-6.1-terra"},

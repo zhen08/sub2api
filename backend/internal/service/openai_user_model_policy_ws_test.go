@@ -26,6 +26,7 @@ func (*policyRealHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (
 func TestOpenAIUserModelPolicyExistingWebSocket(t *testing.T) {
 	for _, tc := range []struct{ request, upstream string }{
 		{"openai/GPT-6", "gpt-6-astra"},
+		{"gpt-6.3-astra", "gpt-6.3-astra"},
 		{"gpt-6-sol", "gpt-6-sol"},
 		{"gpt-6.1-sol", "gpt-6.1-sol"},
 		{"gpt-6.1-terra", "gpt-6.1-terra"},
@@ -97,7 +98,7 @@ func testOpenAIUserModelPolicyExistingWebSocket(t *testing.T, requestedModel, ma
 			pool := newOpenAIWSConnPool(cfg)
 			defer pool.Close()
 			svc := &OpenAIGatewayService{cfg: cfg, settingService: settings, httpUpstream: &policyRealHTTPUpstream{}, cache: &stubGatewayCache{}, openaiWSResolver: NewOpenAIWSProtocolResolver(cfg), toolCorrector: NewCodexToolCorrector(), openaiWSPool: pool}
-			account := &Account{ID: 901, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "stub", "base_url": upstream.URL, "model_mapping": map[string]any{"gpt-6.1-terra": mappedModel, "gpt-6.1-sol": mappedModel, "gpt-6-sol": mappedModel, "gpt-6-luna": mappedModel, "gpt-5.6-luna": "gpt-5.6-luna", mappedModel: mappedModel}}, Extra: map[string]any{"responses_websockets_v2_enabled": true, "openai_apikey_responses_websockets_v2_mode": mode}}
+			account := &Account{ID: 901, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "stub", "base_url": upstream.URL, "model_mapping": map[string]any{"gpt-6.2-sol": mappedModel, "gpt-6.1-terra": mappedModel, "gpt-6.1-sol": mappedModel, "gpt-6-sol": mappedModel, "gpt-6-luna": mappedModel, "gpt-5.6-luna": "gpt-5.6-luna", mappedModel: mappedModel}}, Extra: map[string]any{"responses_websockets_v2_enabled": true, "openai_apikey_responses_websockets_v2_mode": mode}}
 			ended := make(chan error, 1)
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, e := coderws.Accept(w, r, nil)
@@ -124,43 +125,37 @@ func testOpenAIUserModelPolicyExistingWebSocket(t *testing.T, requestedModel, ma
 			client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(gateway.URL, "http"), nil)
 			require.NoError(t, err)
 			defer func() { _ = client.CloseNow() }()
-			for i, level := range []string{"full", "terra", "luna", "full", "luna", "luna", "terra"} {
-				_, err = settings.SetUserOpenAIModelPolicy(ctx, 17, level)
+			terra := "gpt-6.1-terra"
+			if requestedModel == "gpt-5.6-luna" {
+				terra = "gpt-5.6-luna"
+			}
+			type turn struct{ level, model, want string }
+			turns := []turn{
+				{"full", requestedModel, mappedModel},
+				{"terra", requestedModel, terra},
+				{"luna", "", "gpt-6-luna"}, // Omitted model must not retain the previous cap.
+				{"full", requestedModel, mappedModel},
+				{"luna", "gpt-5.6-luna", "gpt-6-luna"},
+				{"luna", "openai/GPT_6_LUNA-high", "gpt-6-luna"},
+				{"terra", "openai/GPT_6_LUNA-high", "gpt-6-luna"},
+			}
+			if requestedModel == "gpt-6.3-astra" {
+				turns = append(turns, turn{"sol", requestedModel, "gpt-6.2-sol"})
+			}
+			for _, step := range turns {
+				_, err = settings.SetUserOpenAIModelPolicy(ctx, 17, step.level)
 				require.NoError(t, err)
-				modelField := fmt.Sprintf(`,"model":%q`, requestedModel)
-				if i == 2 {
-					modelField = ""
-				} // omitted subsequent model must not retain old cap
-				if i == 4 {
-					modelField = `,"model":"gpt-5.6-luna"`
-				}
-				if i >= 5 {
-					modelField = `,"model":"openai/GPT_6_LUNA-high"`
+				modelField := ""
+				if step.model != "" {
+					modelField = fmt.Sprintf(`,"model":%q`, step.model)
 				}
 				require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","input":"hi"`+modelField+`}`)))
 				_, event, e := client.Read(ctx)
 				require.NoError(t, e, string(event))
 				require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String(), string(event))
-				want := mappedModel
-				if level != "full" {
-					want = map[string]string{"terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}[level]
-				}
-				if level == "terra" && requestedModel == "gpt-6-sol" {
-					want = "gpt-6.1-terra"
-				}
-				if level == "terra" && requestedModel == "gpt-5.6-luna" {
-					want = "gpt-5.6-luna"
-				}
-				if i == 4 {
-					want = "gpt-6-luna"
-				}
-				// Explicit Luna aliases stay below Terra on the existing connection.
-				if i >= 5 {
-					want = "gpt-6-luna"
-				}
 				select {
 				case got := <-models:
-					require.Equal(t, want, got)
+					require.Equal(t, step.want, got, step.level)
 				case <-ctx.Done():
 					t.Fatal(ctx.Err())
 				}
