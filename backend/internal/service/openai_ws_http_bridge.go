@@ -554,6 +554,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			body = liteBody
 		}
 	}
+	if body, err = compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account, body); err != nil {
+		return nil, fmt.Errorf("normalize http bridge additional_tools ids: %w", err)
+	}
 
 	buildUpstreamRequest := func(requestBody []byte) (*http.Request, error) {
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
@@ -920,16 +923,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					s.handleGrokAccountUpstreamError(ctx, account, statusCode, resp.Header, upstreamMessage)
 				}
 			}
-			if account.Platform != PlatformGrok && eventType == "response.failed" && !failureAccountSideEffectsApplied && !requestScopedCapacity {
-				// The failover constructor owns credential/quota side effects. Apply
-				// custom transient cooldowns here because the early return below
-				// otherwise bypasses the shared WS failure handler.
-				switch statusCode {
-				case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, 529:
-				default:
-					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, mappedModel, resp.Header, upstreamMessage)
-				}
-			}
+			// The failover constructor also applies custom cooldown rules.
+			// Run the WS failure handler only for events that stay on this turn.
 			// A disconnected client needs this attempt drained for usage, not replayed,
 			// even when only non-semantic heartbeats were delivered.
 			if !clientDisconnected && !wroteDownstream && shouldFailover && (turn == 1 || statusCode == http.StatusTooManyRequests) {
@@ -1118,4 +1113,23 @@ func resolveGrokWSUpstreamModel(account *Account, body []byte, originalModel str
 		upstreamModel = grokDefaultResponsesModel
 	}
 	return upstreamModel
+}
+
+// compactOpenAIWSHTTPBridgeAdditionalToolsIDs gives a WebSocket frame that the
+// HTTP bridge forwards upstream over HTTP the same additional_tools id
+// compaction an OAuth HTTP request gets in
+// normalizeOpenAIResponsesCompatibilityBodyWithOptions. WebSocket frames keep
+// the client's ids; once bridged, the frame is an HTTP request again.
+func compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account *Account, body []byte) ([]byte, error) {
+	if account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() {
+		return body, nil
+	}
+	next, changed, err := normalizeCodexAdditionalToolsIDsBody(body)
+	if err != nil {
+		return body, err
+	}
+	if !changed {
+		return body, nil
+	}
+	return next, nil
 }

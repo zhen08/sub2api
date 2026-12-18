@@ -170,6 +170,8 @@ func TestEveryGatewayPOSTHasExplicitCallAuditPolicy(t *testing.T) {
 		intentionallyExcluded := strings.Contains(path, "/count_tokens") ||
 			strings.Contains(path, "/images/") || strings.Contains(path, "/videos/") ||
 			strings.HasSuffix(path, "/videos") ||
+			// Uploads stage video files without invoking a model.
+			path == "/files" || path == "/v1/files" ||
 			// Gemini cached-content lifecycle calls manage server-side context and
 			// do not represent a model invocation for Call Audit.
 			strings.HasSuffix(path, "/cachedcontents") ||
@@ -191,7 +193,9 @@ func TestEveryGatewayPOSTHasExplicitCallAuditPolicy(t *testing.T) {
 	} {
 		require.True(t, callaudit.ClassifyRoute(http.MethodPost, path).Eligible, path)
 	}
-	require.False(t, callaudit.ClassifyRoute(http.MethodPost, "/v1beta/models/gemini-2.5-pro:countTokens").Eligible)
+	for _, path := range []string{"/files", "/v1/files", "/v1beta/models/gemini-2.5-pro:countTokens"} {
+		require.False(t, callaudit.ClassifyRoute(http.MethodPost, path).Eligible, path)
+	}
 }
 
 func TestGatewayRoutesCRSLegacyAliasesRunCallAuditOnceAfterAPIKeyAuth(t *testing.T) {
