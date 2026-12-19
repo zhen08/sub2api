@@ -32,6 +32,63 @@ SSH_ERROR_PATTERNS = {
     'connection_closed': (b'connection closed', b'connection reset', b'broken pipe'),
 }
 
+# controller.py emits one structured JSON line on stdout for every failure:
+# a static PolicyError message, or for any other exception only
+# type(error).__name__. Reported values must validate against these local
+# static definitions so cron output never carries arbitrary remote data.
+# test_remote_error_reporting.py re-derives the allowlist from controller.py.
+# flock(LOCK_EX|LOCK_NB) contention means another policy run holds the lock
+# and will release it; transient by definition, retried on bounded offsets.
+LOCK_BUSY_ERROR = 'BlockingIOError'
+REMOTE_ERROR_ALLOWLIST = frozenset({
+    'admin API transport/JSON failure',
+    'automatic luna suspended: pending escalation requires reconciliation; no writes',
+    'automatic terra suspended: pending escalation requires reconciliation; no writes',
+    'cannot inspect Sub2API container',
+    'controller deadline exceeded',
+    'duplicate pagination ID',
+    'half-hour rollover; no further writes',
+    'incomplete or invalid usage snapshot',
+    'incomplete pagination',
+    'invalid API envelope',
+    'invalid SQL snapshot response',
+    'invalid half-hour snapshot slot',
+    'invalid hour',
+    'invalid policy configuration',
+    'invalid policy write',
+    'invalid quarter-hour snapshot slot',
+    'invalid recovery evidence: manual reconciliation required; no writes',
+    'invalid user policy response',
+    'key has unknown/unbound group',
+    'key identity enumeration mismatch',
+    'managed user missing from complete inventory',
+    'pagination total/page changed',
+    'processed hour mismatch/rollover; no further writes',
+    'quarter-hour mismatch/rollover; no further writes',
+    'quarter-hour policy disabled: pending intent requires reconciliation; no writes',
+    'read-only SQL query failed (details suppressed)',
+    'source channel configuration drift',
+    'source channel membership drift',
+    'source group configuration drift',
+    'stale half-hour pending intent: no writes',
+    'stale pending intent: manual reconciliation required; no writes',
+    'stale quarter-hour pending intent: no writes',
+    'unexpected container API configuration',
+    'unresolved intent',
+    'unsupported state version',
+    'usage row counts invalid',
+    'usage rows incomplete',
+    'usage total mismatch',
+    'usage user/key counts invalid',
+    'user policy drift',
+    'user policy drift or state missing',
+    'user policy readback mismatch',
+})
+# The one dynamic PolicyError message (admin API HTTP status); path is an
+# internal admin route, never credentials or query parameters.
+ADMIN_API_ERROR = re.compile(
+    r'admin API (?:GET|PUT|POST|PATCH|DELETE) /[A-Za-z0-9/_.-]{0,200}: HTTP [0-9]{3}')
+
 
 def classify_ssh_stderr(stderr):
     """Heuristic only: inspect a bounded prefix, return local static codes only."""
@@ -227,6 +284,7 @@ def main():
                        'exit_code':result.returncode,'attempt':attempt,'hour':hour}
             ssh_error = getattr(result, 'ssh_error', 'unknown')
             failure['ssh_error'] = ssh_error if ssh_error in SSH_ERROR_PATTERNS else 'unknown'
+            lock_busy = False
             if result.returncode == 1:
                 try:
                     remote = json.loads(result.stdout)
@@ -234,12 +292,22 @@ def main():
                     remote = None
                 # Emit only local static literals, never arbitrary remote data.
                 if isinstance(remote, dict) and remote.get('status') == 'error':
-                    for safe_error in ('source channel configuration drift',
-                                       'source group configuration drift'):
-                        if remote.get('error') == safe_error:
-                            failure['remote_error'] = safe_error
-                            break
+                    error_text = remote.get('error')
+                    if isinstance(error_text, str):
+                        if (error_text in REMOTE_ERROR_ALLOWLIST
+                                or ADMIN_API_ERROR.fullmatch(error_text)):
+                            failure['remote_error'] = error_text
+                        elif (error_text.isascii() and len(error_text) <= 64
+                                and error_text.isidentifier()):
+                            # The generic handler emits type(error).__name__ only.
+                            failure['remote_error_class'] = error_text
+                        lock_busy = error_text == LOCK_BUSY_ERROR
             failures.append(failure)
+            if lock_busy:
+                # Policy-lock contention is transient by definition: another
+                # run holds flock(LOCK_EX|LOCK_NB) and will release it. Retry
+                # on the same bounded offsets as transport failures.
+                continue
             if result.returncode != 255 or failure['ssh_error'] not in (
                     'timeout', 'refused', 'network_unreachable', 'connection_closed'):
                 return fail({'status':'error','error':'non_retryable_failure','hour':hour})

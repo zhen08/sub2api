@@ -138,12 +138,16 @@ process time plus a one-second cleanup reserve per attempt within the existing
 900-second total budget. Sleeps and attempt timeouts are clipped/refused at the
 pinned hour boundary; an overslept deadline cannot launch another attempt.
 Only SSH exit 255 with a transient static classification (`timeout`, `refused`,
-`network_unreachable`, `connection_closed`) is retried. Unknown/auth/host-key
-failures, remote application errors, unexpected successful stderr, local process
-errors, output-limit failures and local watchdog expiry terminate with
-`non_retryable_failure`. A local watchdog expiry is not proof of an SSH transport
-failure. Pending journals remain untouched for reconciliation. Permanent security
-classifications take precedence over transient words in the captured prefix.
+`network_unreachable`, `connection_closed`) is retried. Remote exit 1 whose
+structured stdout error names `BlockingIOError` — policy-lock contention, where
+another run holds `flock(LOCK_EX|LOCK_NB)` — is likewise retried on the same
+bounded offsets, because contention is transient by definition. Unknown/auth/
+host-key failures, all other remote application errors, unexpected successful
+stderr, local process errors, output-limit failures and local watchdog expiry
+terminate with `non_retryable_failure`. A local watchdog expiry is not proof of
+an SSH transport failure. Pending journals remain untouched for reconciliation.
+Permanent security classifications take precedence over transient words in the
+captured prefix.
 Hour/deadline guard exits retain prior diagnostics followed by the guard error.
 The pinned hour, remote idempotency, byte bounds and process-group cleanup remain
 unchanged. A 15-minute retry budget starting at :05 cannot outwait a sustained
@@ -158,6 +162,17 @@ read chunks, while the existing combined output limit remains enforced. Raw
 stderr is neither returned nor printed nor persisted. Classification is a
 best-effort English-message heuristic, not proof of an underlying network cause;
 unrecognized, localized or prefix-truncated messages classify as `unknown`.
+
+Remote application failures (exit 1) add at most one validated field per
+attempt: `remote_error` when the controller's structured stdout error matches
+the static allowlist of PolicyError literals or the strict
+`admin API <method> <path>: HTTP <code>` pattern, otherwise
+`remote_error_class` when the generic handler's `type(error).__name__` output
+is an ASCII identifier of at most 64 characters. Unparseable, non-string or
+unvalidated remote payloads emit neither field, and raw remote text is never
+printed or persisted. `test_remote_error_reporting.py` re-derives the
+allowlist from `controller.py` via AST, so a new PolicyError message fails
+review instead of being silently dropped.
 
 When local state is configured, `last-retry-failure.json` retains the most recent
 failure-bearing run (recovered or terminal), at most three sanitized attempt

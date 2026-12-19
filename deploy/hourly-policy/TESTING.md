@@ -154,3 +154,48 @@ Final local checks:
 No commit, push, deployment, live SSH, gateway change, threshold change, or
 production state write was performed by this repair. Parent deployment review
 must configure the optional local state path explicitly if retention is desired.
+
+## Remote error reporting and lock-contention retry (2026-12-19)
+
+Motivation: the 2026-12-19 03:06-11:05 (+08:00) streak (33 consecutive
+`ssh_nonzero` exit-1 runs, hour 499338-499346) could not be root-caused
+afterwards because `run_remote.py` discarded the controller's structured
+stdout error on every non-zero exit; only `ssh_nonzero`/`unknown` reached cron
+output. A deliberately held policy lock reproduces the identical signature
+(`BlockingIOError` at `controller.py` `Store.lock()` flock `LOCK_EX|LOCK_NB`
+-> exit 1 -> `ssh_nonzero` -> `non_retryable_failure` on attempt 1).
+
+Changes (source of truth `deploy/hourly-policy`, main; no branches/worktrees):
+
+- `run_remote.py`: on remote exit 1, validate the controller's structured
+  stdout error against local static definitions - a 42-literal PolicyError
+  allowlist, the strict `admin API <method> <path>: HTTP <code>` pattern, or
+  bounded ASCII identifier rules for `type(error).__name__` - and report
+  `remote_error`/`remote_error_class` per attempt. Exit-1 `BlockingIOError`
+  (policy-lock contention) is retried on the existing 0/300/630s offsets
+  instead of terminating `non_retryable_failure`; any other remote error still
+  terminates immediately. Unvalidated payloads emit nothing; raw remote text
+  is never printed or persisted.
+- `test_remote_error_reporting.py`: 9 contract tests, including an AST drift
+  guard that re-derives the allowlist from `controller.py` and pins the single
+  dynamic PolicyError message family.
+
+Observed sequential RED -> GREEN: the 9 new tests first failed with 10
+failures + 6 errors (missing allowlist attribute, no lock-busy retry, no
+remote_error fields); after implementation all 9 passed. No existing test was
+modified.
+
+Final local checks:
+
+- `python3 -W error -m unittest discover`: **122 tests passed**.
+- `python3 -m compileall -q .`: passed.
+- `git diff --check`: passed.
+- Existing transport-retry, stderr classification, local-record, scheduler,
+  thresholds and controller tests all retained and passing. `controller.py`
+  and `run_cron.py` unchanged.
+
+No commit, push, deployment, gateway change, threshold change, or production
+state write was performed by this repair. A read-only `--dry-run` smoke test
+against the live host passed (exit 0, `status ok`, 0 targets, empty stderr).
+Commit, push to main, and deployment to a new pinned release were separately
+authorized by the user on 2026-12-19 and follow this record.
