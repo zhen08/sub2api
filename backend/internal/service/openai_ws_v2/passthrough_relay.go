@@ -25,6 +25,7 @@ type FrameConn interface {
 }
 
 type Usage struct {
+	IncompleteMeter          bool
 	InputTokens              int
 	ImageInputTokens         int
 	OutputTokens             int
@@ -51,6 +52,7 @@ type RelayResult struct {
 }
 
 type RelayTurnResult struct {
+	ExplicitZeroUsage     bool
 	RequestModel          string
 	ResponseModel         string
 	ResponseModelConflict bool
@@ -71,6 +73,7 @@ type RelayExit struct {
 }
 
 type RelayOptions struct {
+	ReportUnidentifiedTurns         bool
 	WriteTimeout                    time.Duration
 	IdleTimeout                     time.Duration
 	UpstreamDrainTimeout            time.Duration
@@ -104,8 +107,10 @@ type RelayTraceEvent struct {
 }
 
 type relayState struct {
+	reportUnidentifiedTurns bool
 	usage                   Usage
 	turnUsage               Usage
+	turnHasOutput           bool
 	turnWroteDownstream     atomic.Bool
 	requestModelMu          sync.RWMutex
 	requestModel            string
@@ -130,6 +135,7 @@ type relayExitSignal struct {
 }
 
 type observedUpstreamEvent struct {
+	explicitZeroUsage   bool
 	terminal            bool
 	eventType           string
 	responseID          string
@@ -185,7 +191,7 @@ func Relay(
 		firstMessageType = coderws.MessageText
 	}
 	startAt := nowFn()
-	state := &relayState{requestModel: result.RequestModel, isFirstTokenEvent: options.IsFirstTokenEvent}
+	state := &relayState{reportUnidentifiedTurns: options.ReportUnidentifiedTurns, requestModel: result.RequestModel, isFirstTokenEvent: options.IsFirstTokenEvent}
 	if isClientResponseCreateFrame(firstMessageType, firstClientMessage) {
 		firstTurnStartedAt := options.FirstTurnStartedAt
 		if firstTurnStartedAt.IsZero() {
@@ -779,10 +785,36 @@ func observeUpstreamMessage(
 		}
 	}
 	parsedUsage := parseUsageAndAccumulate(state, message, eventType, onUsageParseFailure)
+	if state.reportUnidentifiedTurns && !state.turnHasOutput && parsedUsage.OutputTokens == 0 {
+		switch eventType {
+		case "response.output_text.delta", "response.function_call_arguments.delta", "response.refusal.delta":
+			state.turnHasOutput = gjson.GetBytes(message, "delta").String() != ""
+		default:
+			if isTerminalEvent(eventType) {
+				for _, item := range gjson.GetBytes(message, "response.output").Array() {
+					if item.Get("type").String() == "function_call" {
+						state.turnHasOutput = true
+						break
+					}
+					for _, part := range item.Get("content").Array() {
+						if part.Get("text").String() != "" || part.Get("refusal").String() != "" {
+							state.turnHasOutput = true
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	observed := observedUpstreamEvent{
 		eventType:  eventType,
 		responseID: responseID,
 		usage:      parsedUsage,
+	}
+	if state.reportUnidentifiedTurns && eventType == "response.failed" && !state.turnHasOutput && !relayUsageHasTokens(state.turnUsage) && gjson.ValidBytes(message) {
+		u := gjson.GetBytes(message, "response.usage")
+		in, out, total := u.Get("input_tokens"), u.Get("output_tokens"), u.Get("total_tokens")
+		observed.explicitZeroUsage = in.Type == gjson.Number && in.Float() == 0 && out.Type == gjson.Number && out.Float() == 0 && (!total.Exists() || total.Type == gjson.Number && total.Float() == 0)
 	}
 	var turnTiming *relayTurnTiming
 	if responseID != "" {
@@ -853,7 +885,16 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 	if state == nil || strings.TrimSpace(observed.eventType) == "" {
 		return observedUpstreamEvent{}
 	}
+	terminalUsage := observed.usage
+	hasOutput := state.turnHasOutput
+	state.turnHasOutput = false
 	observed.usage = finalizeRelayTurnUsage(state)
+	if hasOutput && observed.usage.OutputTokens == 0 {
+		observed.usage.IncompleteMeter = true
+	}
+	if state.reportUnidentifiedTurns && relayUsageHasTokens(observed.usage) && !relayUsageHasTokens(terminalUsage) {
+		observed.usage.IncompleteMeter = true
+	}
 	observed.terminal = true
 	responseID := strings.TrimSpace(observed.responseID)
 	if responseID != "" {
@@ -889,7 +930,7 @@ func emitTurnComplete(
 		return
 	}
 	responseID := strings.TrimSpace(observed.responseID)
-	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" {
+	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" && (state == nil || !state.reportUnidentifiedTurns) {
 		return
 	}
 	requestModel := ""
@@ -897,6 +938,7 @@ func emitTurnComplete(
 		requestModel = state.currentRequestModel()
 	}
 	onTurnComplete(RelayTurnResult{
+		ExplicitZeroUsage:     observed.explicitZeroUsage,
 		RequestModel:          requestModel,
 		ResponseModel:         observed.responseModel,
 		ResponseModelConflict: observed.responseConflict,
@@ -1165,6 +1207,9 @@ func parseUsageAndAccumulate(
 	}
 
 	if isTerminalEvent(strings.TrimSpace(eventType)) {
+		if total := usageResult.Get("total_tokens"); state.reportUnidentifiedTurns && total.Exists() && (total.Type != gjson.Number || total.Float() != float64(inputTokens+outputTokens)) {
+			parsedUsage.IncompleteMeter = true
+		}
 		if relayUsageHasTokens(parsedUsage) || !relayUsageHasTokens(state.turnUsage) {
 			state.turnUsage = parsedUsage
 		}
@@ -1227,7 +1272,8 @@ func parseUsageIntField(value gjson.Result, required bool) (int, bool) {
 	if value.Type != gjson.Number {
 		return 0, false
 	}
-	return int(value.Int()), true
+	n := value.Int()
+	return int(n), n >= 0 && float64(n) == value.Float()
 }
 
 func openAICacheCreationTokensFromUsage(value gjson.Result) int {

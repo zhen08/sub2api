@@ -2203,7 +2203,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 // handleStreamingResponseWithAntigravity 用 antigravity 的流式处理器把上游 SSE 渲染为 Claude SSE。
 // 计费所需的用量（含图片输出 token）、图片张数与结束标记，按 handleStreamingResponse 的口径逐行取自上游。
 func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
-	var usage *ClaudeUsage
+	usage := &ClaudeUsage{}
 	finished := false
 	observeLine := func(line string) {
 		payload := strings.TrimSpace(line)
@@ -2224,9 +2224,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 		observer.ObserveGemini(unwrappedBytes)
 		observeGeminiImageOutputs(c, unwrappedBytes)
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
-			usage = u
-		}
+		usage.observeGeminiMeter(unwrappedBytes)
 		if gjson.GetBytes(unwrappedBytes, "candidates.0.finishReason").String() != "" {
 			finished = true
 		}
@@ -2526,9 +2524,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			}
 		}
 
-		if u := extractGeminiUsage(unwrappedBytes); u != nil {
-			usage = *u
-		}
+		usage.observeGeminiMeter(unwrappedBytes)
 
 		// Process the final unterminated line at EOF as well.
 		if errors.Is(err, io.EOF) {
@@ -2728,9 +2724,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 					if parsed != nil {
 						last = parsed
 						grounding.Observe(parsed)
-						if u := extractGeminiUsage(rawBytes); u != nil {
-							usage = u
-						}
+						usage.observeGeminiMeter(rawBytes)
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
 							lastWithParts = parsed
 							// Collect text from each part for aggregation
@@ -3057,9 +3051,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					if sig, ok := detectGeminiResponseSignal(rawBytes); ok && sig.Kind > best.Kind {
 						best = sig
 					}
-					if u := extractGeminiUsage(rawBytes); u != nil {
-						usage = u
-					}
+					usage.observeGeminiMeter(rawBytes)
 					observer.ObserveGemini(rawBytes)
 					observeGeminiImageOutputs(c, rawBytes)
 
@@ -3275,6 +3267,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 	// prompt 被拦截时上游可能只报 cachedContentTokenCount，差值下限为 0。
 	cacheReadTokens := int(cached.Int())
 	return &ClaudeUsage{
+		incompleteMeter:      geminiMeterIncomplete(data, usage, imageTokens.Int()),
 		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
 		OutputTokens:         int(cand.Int() + thoughts.Int()),
 		CacheReadInputTokens: cacheReadTokens,

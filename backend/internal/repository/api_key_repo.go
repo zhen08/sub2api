@@ -159,7 +159,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 		).
 		WithUser(func(q *dbent.UserQuery) {
 			q.Select(
-				user.FieldID,
+				user.FieldID, user.FieldSource, user.FieldSourceID,
 				user.FieldEmail,
 				user.FieldUsername,
 				user.FieldStatus,

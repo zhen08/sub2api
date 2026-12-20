@@ -653,6 +653,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	}
 
 	parsed := gjson.Parse(data)
+	usage.observeAnthropicMeter(parsed)
 	switch parsed.Get("type").String() {
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
@@ -751,6 +752,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		return usage
 	}
 
+	usage.checkAnthropicMeter(body)
 	parsed := gjson.ParseBytes(body)
 	usageNode := parsed.Get("usage")
 	if !usageNode.Exists() {

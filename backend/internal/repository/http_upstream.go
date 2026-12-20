@@ -312,7 +312,18 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 		drainTimeout = drainTimeouts[0]
 	}
 	ctx, cancel := pkghttputil.NewUpstreamAttemptContext(req.Context(), drainTimeout)
+	var finish func(int)
+	if req.Method == http.MethodPost && service.HasDailyBudget(ctx) {
+		ctx, finish = service.TraceDailyAttempt(ctx)
+	}
 	resp, err := servertiming.Do(client, req.WithContext(ctx))
+	if finish != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		finish(status)
+	}
 	if err != nil {
 		cancel()
 		return resp, err

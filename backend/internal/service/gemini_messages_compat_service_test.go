@@ -1301,7 +1301,7 @@ func TestGeminiStreamsRetainUsageAfterEmptyMetadata(t *testing.T) {
 
 	const model = "gemini-2.5-flash"
 	const measured = `data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":3,"candidatesTokenCount":4,"thoughtsTokenCount":1}}` + "\n\n"
-	want := ClaudeUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 3}
+	want := ClaudeUsage{InputTokens: 10, OutputTokens: 5, CacheReadInputTokens: 3, meterContent: true, meterFinished: true}
 
 	for _, trailer := range []struct{ name, payload string }{
 		{"empty object", `{"usageMetadata":{}}`},

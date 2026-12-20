@@ -20,6 +20,12 @@ type permissionDefinition struct {
 // 接口按方法和 Gin 完整路径精确登记；新增接口不会继承同目录权限。
 // 全站权限与账户规则独立，选中分组绝不会隐式授予全站操作。
 var definitions = []permissionDefinition{
+	{Permission{"yunmostar.keys", "陨墨星 keys", "陨墨星", "global"}, []string{"POST /integrations/yunmostar/relay-keys", "PUT /integrations/yunmostar/relay-keys/:sourceKeyId", "DELETE /integrations/yunmostar/relay-keys/:sourceKeyId"}},
+	{Permission{"yunmostar.read", "陨墨星 read", "陨墨星", "global"}, []string{"GET /integrations/yunmostar/users/:uid/daily-budget", "GET /integrations/yunmostar/daily-budgets", "GET /integrations/yunmostar/usage-rollups", "GET /integrations/yunmostar/usage-changes", "GET /integrations/yunmostar/users/:uid/usage-entries", "GET /integrations/yunmostar/budget-operations/:id", "GET /integrations/yunmostar/budget-fx"}},
+	{Permission{"yunmostar.write", "陨墨星 write", "陨墨星", "global"}, []string{"PUT /integrations/yunmostar/users/:uid/daily-budget"}},
+	{Permission{"yunmostar.identity", "陨墨星 identity", "陨墨星", "global"}, []string{"PUT /integrations/yunmostar/users/:uid/identity", "POST /integrations/yunmostar/relay-bindings"}},
+	{Permission{"yunmostar.fx", "陨墨星 fx", "陨墨星", "global"}, []string{"PUT /integrations/yunmostar/budget-fx"}},
+	{Permission{"yunmostar.events", "陨墨星 events", "陨墨星", "global"}, []string{"GET /integrations/yunmostar/budget-events", "POST /integrations/yunmostar/budget-events/claim", "POST /integrations/yunmostar/budget-events/ack", "POST /integrations/yunmostar/usage-changes/ack"}},
 	{Permission{"accounts.identity.read", "读取账户邮箱、套餐及创建时间（不含令牌）", "账户", "account"}, []string{"GET /accounts/:id"}},
 	{Permission{"accounts.usage.read", "读取及主动刷新授权账户额度与快照", "账户", "account"}, []string{"GET /accounts/:id/usage", "POST /accounts/usage/batch"}},
 	{Permission{"accounts.stats.read", "读取账户用量与费用统计", "账户", "account"}, []string{"GET /accounts/:id/today-stats", "POST /accounts/today-stats/batch", "GET /accounts/:id/stats"}},

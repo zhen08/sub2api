@@ -928,3 +928,37 @@ func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, 
 	}
 	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
 }
+
+func HasDailyUsage(result *OpenAIForwardResult) bool {
+	return result != nil && openAIUsageHasTokens(&result.Usage)
+}
+
+func (s *GatewayService) DailyModelPriced(ctx context.Context, k *APIKey, m string) bool {
+	return s != nil && s.inflightEstimateDeps().dailyModelPriced(ctx, k, m)
+}
+func (s *OpenAIGatewayService) DailyModelPriced(ctx context.Context, k *APIKey, m string) bool {
+	return s != nil && s.inflightEstimateDeps().dailyModelPriced(ctx, k, m)
+}
+func (d inflightEstimateDeps) dailyModelPriced(ctx context.Context, k *APIKey, m string) bool {
+	primary, fallbacks, _ := inflightBillingModelCandidates(ctx, d, k, m)
+	for _, model := range append(primary, fallbacks...) {
+		if d.billing.HasIdentifiedTokenPricing(model) {
+			return true
+		}
+		if d.resolver == nil || k.GroupID == nil {
+			continue
+		}
+		r := d.resolver.Resolve(ctx, PricingInput{Model: model, GroupID: k.GroupID, Group: k.Group})
+		if r == nil || (r.Source != PricingSourceChannel && r.Source != PricingSourceGroup) || r.channelPricing == nil {
+			continue
+		}
+		c := r.channelPricing
+		if r.Mode == BillingModePerRequest && maxPerRequestPrice(r) > 0 {
+			return true
+		}
+		if r.Mode == BillingModeToken && (c.InputPrice != nil || c.OutputPrice != nil || len(r.Intervals) > 0) {
+			return true
+		}
+	}
+	return false
+}

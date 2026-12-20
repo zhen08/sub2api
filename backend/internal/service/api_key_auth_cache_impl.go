@@ -16,7 +16,7 @@ import (
 
 // v29 combines local authorization fields with upstream force_openai_ultrafast.
 // Refresh v28 snapshots created with either schema.
-const apiKeyAuthSnapshotVersion = 29
+const apiKeyAuthSnapshotVersion = 30
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -345,6 +345,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		Name:        apiKey.Name,
 		Status:      apiKey.Status,
 		Permissions: apiKey.Permissions,
+		Source:      apiKey.Source, SourceID: apiKey.SourceID, Tags: apiKey.Tags,
 		IPWhitelist: apiKey.IPWhitelist,
 		IPBlacklist: apiKey.IPBlacklist,
 		Quota:       apiKey.Quota,
@@ -354,6 +355,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		RateLimit1d: apiKey.RateLimit1d,
 		RateLimit7d: apiKey.RateLimit7d,
 		User: APIKeyAuthUserSnapshot{
+			Source: apiKey.User.Source, SourceID: apiKey.User.SourceID,
 			ID:                         apiKey.User.ID,
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
@@ -459,6 +461,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		Name:        snapshot.Name,
 		Status:      snapshot.Status,
 		Permissions: snapshot.Permissions,
+		Source:      snapshot.Source, SourceID: snapshot.SourceID, Tags: snapshot.Tags,
 		IPWhitelist: snapshot.IPWhitelist,
 		IPBlacklist: snapshot.IPBlacklist,
 		Quota:       snapshot.Quota,
@@ -468,6 +471,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RateLimit1d: snapshot.RateLimit1d,
 		RateLimit7d: snapshot.RateLimit7d,
 		User: &User{
+			Source: snapshot.User.Source, SourceID: snapshot.User.SourceID,
 			ID:                          snapshot.User.ID,
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,

@@ -75,6 +75,7 @@ type usageLogBestEffortWriter interface {
 
 // postUsageBillingParams 统一扣费所需的参数
 type postUsageBillingParams struct {
+	IncompleteMeter       bool
 	Cost                  *CostBreakdown
 	User                  *User
 	APIKey                *APIKey
@@ -89,6 +90,7 @@ type postUsageBillingParams struct {
 	// path that records only API-key 5h/1d/7d window usage. It must not trigger
 	// balance, subscription, account, platform, or lifetime-key-quota effects.
 	SimpleModeKeyRateLimitOnly bool
+	SkipSimpleWindow           bool
 	// DeductionKey identifies the committed billing request for balance-low
 	// notification dedup. It is set from the billing command so replays of the
 	// same deduction keep one notification key, while a later deduction that
@@ -307,6 +309,22 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 		RequestPayloadHash: strings.TrimSpace(p.RequestPayloadHash),
 	}
 	if usageLog != nil {
+		cmd.Daily = makeCharge(p.APIKey, usageLog)
+		if cmd.Daily != nil {
+			cmd.Daily.Unpriced = p.Cost.pricingMissing
+			// Token meters are independent of the price. Positive usage at a
+			// configured zero rate is valid. A successful but empty token meter
+			// must never become a confirmed free call. Per-call/media bills use
+			// their own units and don't require a text token count.
+			mode := p.Cost.BillingMode
+			if mode == "" && usageLog.BillingMode != nil {
+				mode = *usageLog.BillingMode
+			}
+			cmd.Daily.MissingUsage = (mode == "" || mode == string(BillingModeToken)) &&
+				(p.IncompleteMeter || (usageLog.TotalTokens() == 0 && usageLog.ActualCost == 0 &&
+					usageLog.ImageInputTokens == 0 && usageLog.ImageOutputTokens == 0 &&
+					usageLog.ImageCount == 0 && usageLog.VideoCount == 0))
+		}
 		cmd.Model = usageLog.Model
 		cmd.BillingType = usageLog.BillingType
 		cmd.InputTokens = usageLog.InputTokens
@@ -326,7 +344,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	}
 
 	if p.SimpleModeKeyRateLimitOnly {
-		if p.Cost.ActualCost > 0 && p.APIKey.HasRateLimits() {
+		if !p.SkipSimpleWindow && p.Cost.ActualCost > 0 && p.APIKey.HasRateLimits() {
 			cmd.APIKeyRateLimitCost = p.Cost.ActualCost
 		}
 		cmd.Normalize()
@@ -366,6 +384,14 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
+	if cmd != nil && cmd.Daily != nil {
+		if repo == nil || requestID == "" {
+			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
+		}
+		if err := persistDaily(ctx, p.APIKey.Budget, cmd); err != nil {
+			return false, err
+		}
+	}
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
 	}
@@ -386,6 +412,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, err
 	}
 
+	if cmd.Daily != nil {
+		clearDaily(applyCtx, p.APIKey.Budget, cmd.Daily.ID)
+	}
 	if result == nil || !result.Applied {
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
 		return false, nil
@@ -914,7 +943,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
 
-	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
+	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey) || (apiKey.Ticket != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
@@ -924,6 +953,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	requestID := usageLog.RequestID
 	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+		IncompleteMeter:            result.Usage.incompleteMeter,
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -935,6 +965,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		APIKeyService:              input.APIKeyService,
 		Platform:                   quotaPlatform,
 		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
+		SkipSimpleWindow:           !simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey),
 	}, s.billingDeps(), s.usageBillingRepo)
 
 	if billingErr != nil {
@@ -1382,7 +1413,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image channel cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{pricingMissing: true}
 			}
 			return cost
 		case !forcePerImage:
@@ -1403,7 +1434,7 @@ func (s *GatewayService) calculateImageCost(
 			})
 			if err != nil {
 				logger.LegacyPrintf("service.gateway", "Calculate image token cost failed: %v", err)
-				return &CostBreakdown{ActualCost: 0}
+				return &CostBreakdown{pricingMissing: true}
 			}
 			return cost
 		}
@@ -1462,7 +1493,7 @@ func (s *GatewayService) calculateTokenCost(
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
-		return &CostBreakdown{ActualCost: 0}
+		return &CostBreakdown{pricingMissing: true}
 	}
 	return cost
 }

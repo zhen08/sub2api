@@ -46,15 +46,18 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 	if err != nil {
 		return nil, err
 	}
-	if !applied {
+	if !applied && cmd.Daily == nil {
 		return &service.UsageBillingApplyResult{Applied: false}, nil
 	}
-
-	result := &service.UsageBillingApplyResult{Applied: true}
-	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+	if err := postDaily(ctx, tx, []*service.UsageBillingCommand{cmd}, []bool{applied}, nil); err != nil {
 		return nil, err
 	}
-
+	result := &service.UsageBillingApplyResult{Applied: applied}
+	if applied {
+		if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -63,10 +66,10 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 }
 
 func (r *usageBillingRepository) claimUsageBillingKey(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) (bool, error) {
-	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	return r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, cmd.Daily != nil)
 }
 
-func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string) (bool, error) {
+func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, tx *sql.Tx, requestID string, apiKeyID int64, requestFingerprint string, commitDuplicate bool) (bool, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx, `
 		INSERT INTO usage_billing_dedup (request_id, api_key_id, request_fingerprint)
@@ -98,6 +101,13 @@ func (r *usageBillingRepository) claimUsageBillingRequest(ctx context.Context, t
 		WHERE request_id = $1 AND api_key_id = $2
 	`, requestID, apiKeyID).Scan(&archivedFingerprint)
 	if err == nil {
+		// Daily duplicates commit ticket cleanup. Undo this transaction's
+		// provisional claim as the original archive entry is authoritative.
+		if commitDuplicate {
+			if _, err = tx.ExecContext(ctx, "DELETE FROM usage_billing_dedup WHERE id=$1", id); err != nil {
+				return false, err
+			}
+		}
 		if strings.TrimSpace(archivedFingerprint) != strings.TrimSpace(requestFingerprint) {
 			return false, service.ErrUsageBillingRequestConflict
 		}
@@ -147,7 +157,7 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		}
 	}()
 
-	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
+	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, false)
 	if err != nil {
 		return nil, err
 	}

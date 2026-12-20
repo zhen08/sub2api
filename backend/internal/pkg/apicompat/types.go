@@ -7,6 +7,8 @@ package apicompat
 import (
 	"bytes"
 	"encoding/json"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 )
 
 // ---------------------------------------------------------------------------
@@ -649,10 +651,12 @@ type ResponsesSummary struct {
 
 // ResponsesUsage holds token counts in Responses API format.
 type ResponsesUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	TotalTokens              int `json:"total_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	// Preserve the wire evidence before alias fallback and synthesized totals.
+	IncompleteMeter          bool `json:"-"`
+	InputTokens              int  `json:"input_tokens"`
+	OutputTokens             int  `json:"output_tokens"`
+	TotalTokens              int  `json:"total_tokens"`
+	CacheCreationInputTokens int  `json:"cache_creation_input_tokens,omitempty"`
 
 	// Optional detailed breakdown
 	InputTokensDetails  *ResponsesInputTokensDetails  `json:"input_tokens_details,omitempty"`
@@ -683,6 +687,11 @@ func (u *ResponsesUsage) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var nestedPresence struct {
+		Input               *int                `json:"input_tokens"`
+		Prompt              *int                `json:"prompt_tokens"`
+		Output              *int                `json:"output_tokens"`
+		Completion          *int                `json:"completion_tokens"`
+		Total               *int                `json:"total_tokens"`
 		InputTokensDetails  *cacheTokenPresence `json:"input_tokens_details"`
 		PromptTokensDetails *cacheTokenPresence `json:"prompt_tokens_details"`
 	}
@@ -726,10 +735,23 @@ func (u *ResponsesUsage) UnmarshalJSON(data []byte) error {
 	if canonicalCacheCreationTokens != nil {
 		u.CacheCreationInputTokens = max(*canonicalCacheCreationTokens, 0)
 	}
+	u.IncompleteMeter = (nestedPresence.Input == nil && nestedPresence.Prompt == nil) ||
+		(nestedPresence.Output == nil && nestedPresence.Completion == nil) ||
+		u.InputTokens < 0 || u.OutputTokens < 0 ||
+		(nestedPresence.Total != nil && u.TotalTokens != u.InputTokens+u.BilledOutputTokens())
 	if u.TotalTokens == 0 && (u.InputTokens != 0 || u.OutputTokens != 0) {
 		u.TotalTokens = u.InputTokens + u.OutputTokens
 	}
 	return nil
+}
+
+// BilledOutputTokens keeps the wire representation intact when reasoning is
+// reported separately, but included in the provider's total.
+func (u *ResponsesUsage) BilledOutputTokens() int {
+	if u.OutputTokensDetails == nil {
+		return u.OutputTokens
+	}
+	return int(xai.IncludeIndependentReasoningTokens(int64(u.InputTokens), int64(u.OutputTokens), int64(u.TotalTokens), int64(u.OutputTokensDetails.ReasoningTokens)))
 }
 
 // ResponsesInputTokensDetails breaks down input token usage.

@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
+	"time"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
@@ -142,6 +144,10 @@ func reserveInflightBalance(
 	}
 	ctx, done, err := reserveInflightBalanceCtx(c.Request.Context(), billing, estimator, apiKey, subscription, req)
 	if err != nil {
+		if _, code, _ := service.DailyError(err); code == "user_daily_budget_exceeded" {
+			now := time.Now().In(aibudget.Zone)
+			c.Header("X-Budget-Reset-At", time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, aibudget.Zone).Format(time.RFC3339))
+		}
 		return inflightNoop, err
 	}
 	c.Request = c.Request.WithContext(ctx)
@@ -158,6 +164,19 @@ func reserveInflightBalanceCtx(
 	subscription *service.UserSubscription,
 	req service.InflightEstimateRequest,
 ) (context.Context, func(), error) {
+	if apiKey != nil && apiKey.Budget != nil {
+		pricing, _ := estimator.(service.DailyPricing)
+		done, err := apiKey.ReserveDailyWithPricing(ctx, req.Model, func() (float64, bool) {
+			if estimator == nil {
+				return 0, false
+			}
+			return estimator.EstimateInflightReservation(ctx, apiKey, req)
+		}, pricing)
+		if err != nil {
+			return ctx, inflightNoop, err
+		}
+		return ctx, done, nil
+	}
 	if billing == nil || estimator == nil || apiKey == nil || apiKey.User == nil || !billing.InflightReservationEnabled() {
 		return ctx, inflightNoop, nil
 	}

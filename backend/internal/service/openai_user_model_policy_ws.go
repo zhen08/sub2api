@@ -30,6 +30,7 @@ func (s *OpenAIGatewayService) writeUserPolicyWSJSONFinalized(ctx context.Contex
 			return nil, "", err
 		}
 	}
+	markDailyWS(ctx)
 	if err = lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(body), s.openAIWSWriteTimeout()); err != nil {
 		return nil, "", err
 	}
@@ -79,6 +80,9 @@ func (c *userPolicyWSFrameConn) WriteFrame(ctx context.Context, kind coderws.Mes
 	body, err = c.service.finalizeUserOpenAIModelBody(ctx, c.account, body)
 	if err != nil {
 		return err
+	}
+	if gjson.GetBytes(body, "type").String() == "response.create" {
+		markDailyWS(ctx)
 	}
 	if err = c.FrameConn.WriteFrame(ctx, kind, body); err != nil {
 		return err

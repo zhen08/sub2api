@@ -975,6 +975,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 
 	completedTurns := atomic.Int32{}
+	budgeted := HasDailyBudget(ctx)
+	var unidentifiedTurn atomic.Bool
+	// Only the client-frame reader advances this counter. Never reuse an
+	// admission if the corresponding terminal callback was lost.
+	startedTurns := 1
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	clientFrameConn := &openAIWSClientFrameConn{
@@ -1078,6 +1083,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			requestModelForThisFrame := ""
 			if isResponseCreate {
+				if budgeted {
+					if unidentifiedTurn.Load() || startedTurns != int(completedTurns.Load()) {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "budget_turn_unresolved", nil)
+					}
+					startedTurns++
+					turnNo = startedTurns
+				}
 				requestModelForThisFrame = usageMeta.requestModelForFrame(payload)
 				if requestModelForThisFrame == "" {
 					requestModelForThisFrame = capturedSessionModel
@@ -1236,6 +1248,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			FirstMessageType:                coderws.MessageText,
 			FirstMessageSent:                upstreamFirstMessageSent,
 			StartClientAfterFirstDownstream: true,
+			ReportUnidentifiedTurns:         budgeted,
 			ReadClientFrame:                 readNextClientFrame,
 			OnUsageParseFailure: func(eventType string, usageRaw string) {
 				logOpenAIWSV2Passthrough(
@@ -1245,7 +1258,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				)
 			},
 			OnTurnComplete: func(turn openaiwsv2.RelayTurnResult) {
-				turnNo := int(completedTurns.Add(1))
+				if budgeted && strings.TrimSpace(turn.RequestID) == "" {
+					unidentifiedTurn.Store(true)
+				}
+				// Relay invokes terminal callbacks serially. Publish completion to
+				// the client reader only after the current ticket has been handled.
+				turnNo := int(completedTurns.Load()) + 1
 				if hooks != nil && hooks.TurnStarted != nil && !turn.StartedAt.IsZero() {
 					hooks.TurnStarted(turnNo, turn.StartedAt)
 				}
@@ -1253,6 +1271,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				turnResult := &OpenAIForwardResult{
 					RequestID: turn.RequestID,
 					Usage: OpenAIUsage{
+						incompleteMeter:          turn.Usage.IncompleteMeter,
 						InputTokens:              turn.Usage.InputTokens,
 						ImageInputTokens:         turn.Usage.ImageInputTokens,
 						OutputTokens:             turn.Usage.OutputTokens,
@@ -1292,8 +1311,20 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					turnResult.Usage.CacheReadInputTokens,
 				)
 				if hooks != nil && hooks.AfterTurn != nil {
-					hooks.AfterTurn(turnNo, turnResult, nil)
+					if budgeted && !HasDailyUsage(turnResult) && (turn.TerminalEventType == "response.failed" || turn.TerminalEventType == "error" || turn.RequestID == "") {
+						// A failed/uncorrelated turn without a usable meter cannot be
+						// posted as a zero-cost success. Preserve ambiguous writes.
+						if turn.ExplicitZeroUsage && turn.FirstTokenMs == nil {
+							rejectDailyWS(ctx)
+						}
+						// The relay delivered a terminal frame, so this is not a
+						// transport retry. Finish even turn 1 now, without a synthetic bill.
+						hooks.AfterTurn(turnNo, nil, nil)
+					} else {
+						hooks.AfterTurn(turnNo, turnResult, nil)
+					}
 				}
+				completedTurns.Store(int32(turnNo))
 			},
 			BeforeClientWrite: func(msgType coderws.MessageType, payload []byte) {
 				if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
@@ -1347,6 +1378,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if wroteDownstream || !isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw) {
 					return nil
 				}
+				rejectDailyWS(ctx)
 				s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, payload, errCodeRaw, errTypeRaw, errMsgRaw, dispatchedModel)
 				logOpenAIWSV2Passthrough(
 					"relay_rate_limit_failover account_id=%d err_code=%s err_type=%s err_message=%s",
@@ -1439,7 +1471,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if hooks.TurnStarted != nil {
 				hooks.TurnStarted(1, time.Now().Add(-result.Duration))
 			}
-			hooks.AfterTurn(1, result, nil)
+			if budgeted && !HasDailyUsage(result) {
+				// A clean transport close does not prove the dispatched request was free.
+				hooks.AfterTurn(1, nil, nil)
+			} else {
+				hooks.AfterTurn(1, result, nil)
+			}
 		}
 		return nil
 	}

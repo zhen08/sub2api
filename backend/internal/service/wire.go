@@ -1,9 +1,11 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
+	"os"
+
 	"context"
 	"database/sql"
-	"os"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -848,7 +850,7 @@ func ProvideBillingCacheService(
 }
 
 // ProvideAPIKeyService wires APIKeyService and connects rate-limit cache invalidation.
-func ProvideAPIKeyService(
+func ProvideAPIKeyService(db *sql.DB, billing *BillingService, bills UsageBillingRepository,
 	apiKeyRepo APIKeyRepository,
 	userRepo UserRepository,
 	groupRepo GroupRepository,
@@ -860,6 +862,10 @@ func ProvideAPIKeyService(
 	concurrencyService *ConcurrencyService,
 ) *APIKeyService {
 	svc := NewAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg)
+	if cfg != nil && cfg.RunMode == config.RunModeSimple && os.Getenv("YMS_AI_BUDGET_ENABLED") == "true" {
+		svc.Budget = &aibudget.Store{DB: db, Priced: billing.HasIdentifiedTokenPricing}
+		go runBudgetRecovery(svc.Budget, bills)
+	}
 	svc.SetRateLimitCacheInvalidator(billingCacheService)
 	svc.SetConcurrencyService(concurrencyService)
 	return svc

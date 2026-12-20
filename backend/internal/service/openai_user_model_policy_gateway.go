@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -109,6 +112,16 @@ func (s *OpenAIGatewayService) finalizeUserOpenAIModelBody(ctx context.Context, 
 	}
 	out, err := s.enforceUserOpenAIModelBodyLevel(ctx, account, body, level)
 	if err == nil && level != "original" {
+		if attempt := currentDailyAttempt(ctx); attempt != nil && attempt.limitedKey != nil {
+			model := gjson.GetBytes(out, "model").String()
+			if restrictedDailyTier(level, model) {
+				// Use the same exact-card lookup as settlement. An alias or a wildcard
+				// matching the original request cannot authorize a different capped model.
+				if _, e := s.calculatePolicyTextUsageCost(ctx, &OpenAIForwardResult{}, attempt.limitedKey, []string{model}, UsageTokens{InputTokens: 1}, 1, "", nil, time.Now()); e != nil {
+					return nil, aibudget.ErrPrice
+				}
+			}
+		}
 		observeUserModelDispatch(ctx, body, out, level)
 	}
 	return out, err

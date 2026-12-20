@@ -4,6 +4,9 @@ import "time"
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
+	Tags        []string                 `json:"tags,omitempty"`
+	Source      string                   `json:"source,omitempty"`
+	SourceID    string                   `json:"source_id,omitempty"`
 	Version     int                      `json:"version"`
 	APIKeyID    int64                    `json:"api_key_id"`
 	UserID      int64                    `json:"user_id"`
@@ -31,6 +34,8 @@ type APIKeyAuthSnapshot struct {
 
 // APIKeyAuthUserSnapshot 用户快照
 type APIKeyAuthUserSnapshot struct {
+	Source        string  `json:"source,omitempty"`
+	SourceID      string  `json:"source_id,omitempty"`
 	ID            int64   `json:"id"`
 	Status        string  `json:"status"`
 	Role          string  `json:"role"`

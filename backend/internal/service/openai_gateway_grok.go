@@ -213,6 +213,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	searchCount := 0
 	imageCount := 0
 	var imageOutputSizes []string
+	var meteredErr error
 	if reqStream {
 		maxLineSize := defaultMaxLineSize
 		if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
@@ -223,7 +224,10 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			resp.Body = newGrokResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize, s.cfg)
 		}
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, upstreamModel)
-		if err != nil {
+		if streamResult != nil {
+			meteredErr = dailyStreamError(ctx, streamResult.usage, err)
+		}
+		if err != nil && meteredErr == nil {
 			return nil, err
 		}
 		usage = streamResult.usage
@@ -273,7 +277,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		result.ImageCount = imageCount
 		result.ImageOutputSizes = imageOutputSizes
 	}
-	return result, nil
+	return result, meteredErr
 }
 
 func isGrokInvalidEncryptedContentResponse(statusCode int, body []byte) bool {

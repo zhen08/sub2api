@@ -97,13 +97,44 @@ func (c *UsageBillingLaneCombiner) Apply(ctx context.Context, cmd *UsageBillingC
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req := &usageBillingLaneRequest{ctx: ctx, cmd: cmd, done: make(chan UsageBillingBatchOutcome, 1)}
+	req := &usageBillingLaneRequest{ctx: context.WithoutCancel(ctx), cmd: cmd, done: make(chan UsageBillingBatchOutcome, 1)}
 	if !c.enqueue(req) {
 		return c.repo.Apply(ctx, cmd)
 	}
 	// 入队后命令可能已在执行中的事务里，必须等到结果，不能以单条 Apply 另行结算。
 	out := <-req.done
 	return out.Result, out.Err
+}
+
+// tryReplay acquires an idle lane without joining a live batch. A replay must
+// respect the recovery deadline even if an owner becomes busy after the SQL
+// probe. A live request arriving meanwhile queues normally behind this one.
+func (c *UsageBillingLaneCombiner) tryReplay(ctx context.Context, cmd *UsageBillingCommand) (bool, error) {
+	cmd.Normalize()
+	shard := c.shardFor(cmd.UserID)
+	shard.mu.Lock()
+	if shard.closed || shard.lanes[cmd.UserID] != nil || ctx.Err() != nil {
+		shard.mu.Unlock()
+		return false, nil
+	}
+	lane := &usageBillingLane{}
+	shard.lanes[cmd.UserID] = lane
+	c.wg.Add(1)
+	shard.mu.Unlock()
+	defer func() {
+		shard.mu.Lock()
+		defer shard.mu.Unlock()
+		if len(lane.pending) > 0 {
+			go c.drain(shard, cmd.UserID, lane)
+		} else {
+			delete(shard.lanes, cmd.UserID)
+			c.wg.Done()
+		}
+	}()
+	c.singleApplies.Add(1)
+	req := &usageBillingLaneRequest{ctx: ctx, cmd: cmd, done: make(chan UsageBillingBatchOutcome, 1)}
+	c.applyOne(req, time.Now().Add(postUsageBillingTimeout))
+	return true, (<-req.done).Err
 }
 
 func (c *UsageBillingLaneCombiner) ReserveBatchImageBalance(ctx context.Context, cmd *BatchImageBalanceHoldCommand) (*BatchImageBalanceHoldResult, error) {
@@ -246,7 +277,7 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 // applyOne 以单条 Apply 结算一个请求并交付结果。上下文保留请求上下文中的值，截止时间为 deadline；
 // panic 视同该请求返回 error。
 func (c *UsageBillingLaneCombiner) applyOne(req *usageBillingLaneRequest, deadline time.Time) {
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(req.ctx), deadline)
+	ctx, cancel := context.WithDeadline(req.ctx, deadline)
 	defer cancel()
 	res, err := func() (res *UsageBillingApplyResult, err error) {
 		defer func() {

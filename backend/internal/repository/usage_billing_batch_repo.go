@@ -77,6 +77,9 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 		}
 	}
 
+	if err := postDaily(ctx, tx, cmds, applied, outcomes); err != nil {
+		return nil, err
+	}
 	if err := applyUsageBillingBatchSubscriptions(ctx, tx, cmds, applied); err != nil {
 		return nil, err
 	}

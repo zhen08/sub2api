@@ -603,6 +603,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				// 再打 cyber 标记，否则 mark 记到的是解析前的 0，导致流式 cyber 按 0 token 计费
 				// 而漏记真实用量。对齐 WS V2 / Chat 流式路径（均先解析 usage 再 Mark）。
 				s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
+				dailyStreamRejection(ctx, eventType, dataBytes, usage, responsesSemanticOutputSeen || imageCounter.Count() > 0)
 				if hit, code, msg := detectOpenAICyberPolicy(dataBytes); hit {
 					cyberHit = true
 					MarkOpsCyberPolicy(c, CyberPolicyMark{
@@ -1337,8 +1338,18 @@ func (s *OpenAIGatewayService) parseSSEUsageBytes(data []byte, usage *OpenAIUsag
 }
 
 func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType string, usage *OpenAIUsage) {
+	parseOpenAIStreamMeter(data, eventType, usage, true)
+}
+
+func parseOpenAIStreamMeter(data []byte, eventType string, usage *OpenAIUsage, requireTerminal bool) {
 	if usage == nil || len(data) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 		return
+	}
+	if requireTerminal && !usage.sawOutputDelta && (strings.HasSuffix(eventType, ".delta") || bytes.Contains(data, []byte(`"delta"`))) {
+		switch effectiveOpenAISSEEventType(data, eventType) {
+		case "response.output_text.delta", "response.function_call_arguments.delta", "response.refusal.delta":
+			usage.sawOutputDelta = gjson.GetBytes(data, "delta").String() != ""
+		}
 	}
 	// Usage is absent from nearly every delta event. Avoid full JSON validation
 	// and four gjson path scans on that hot path while retaining progressive
@@ -1354,10 +1365,17 @@ func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType
 		if !openAIUsageHasTokens(&parsedUsage) && openAIUsageHasTokens(usage) {
 			return
 		}
+		if usage.sawOutputDelta && parsedUsage.OutputTokens == 0 {
+			parsedUsage.incompleteMeter = true
+		}
 		*usage = parsedUsage
 		return
 	}
 	mergeOpenAIUsageNonZero(usage, parsedUsage)
+	// Preserve progress for diagnostics. Only a terminal meter confirms a bill.
+	if requireTerminal && openAIUsageHasTokens(usage) {
+		usage.incompleteMeter = true
+	}
 }
 
 // Compatible Responses upstreams may report usage before the terminal event.
@@ -1367,6 +1385,10 @@ func (s *OpenAIGatewayService) parseSSEUsageBytesWithType(data []byte, eventType
 func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 	if dst == nil {
 		return
+	}
+	if openAIUsageHasTokens(&src) {
+		// Some providers send input and output in separate progressive frames.
+		dst.incompleteMeter = src.incompleteMeter && !(max(dst.InputTokens, src.InputTokens) > 0 && max(dst.OutputTokens, src.OutputTokens) > 0)
 	}
 	if src.InputTokens > 0 {
 		dst.InputTokens = src.InputTokens
@@ -1480,6 +1502,11 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	for _, candidate := range candidates {
 		if usage, ok := openAIUsageFromGJSON(gjson.GetBytes(body, candidate.usagePath)); ok {
 			mergeHostedImageGenToolUsage(gjson.GetBytes(body, candidate.imageUsagePath), &usage)
+			if usage.OutputTokens == 0 && usage.InputTokens > 0 {
+				if output, ok := openAIResponsesCompletedOutput(body); ok && openAIResponsesOutputHasVisibleProduct(output) {
+					usage.incompleteMeter = true
+				}
+			}
 			return usage, true
 		}
 	}
@@ -1738,14 +1765,18 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	if !value.Exists() || !value.IsObject() {
 		return OpenAIUsage{}, false
 	}
-	inputTokens := value.Get("input_tokens").Int()
-	if inputTokens == 0 {
-		inputTokens = value.Get("prompt_tokens").Int()
+	counter := func(primary, alias string) (int64, bool) {
+		v := value.Get(primary)
+		if v.Int() == 0 {
+			if other := value.Get(alias); other.Exists() && (other.Int() != 0 || v.Type != gjson.Number) {
+				v = other
+			}
+		}
+		n := v.Int()
+		return n, v.Type == gjson.Number && n >= 0 && float64(n) == v.Float()
 	}
-	outputTokens := value.Get("output_tokens").Int()
-	if outputTokens == 0 {
-		outputTokens = value.Get("completion_tokens").Int()
-	}
+	inputTokens, inputOK := counter("input_tokens", "prompt_tokens")
+	outputTokens, outputOK := counter("output_tokens", "completion_tokens")
 	// xAI reports visible output separately from reasoning_tokens; OpenAI
 	// folds reasoning into completion/output. Use total_tokens to tell them apart.
 	reasoningTokens := max(int(firstPositiveGJSONInt(
@@ -1771,7 +1802,10 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 		value.Get("input_tokens_details.image_tokens"),
 		value.Get("prompt_tokens_details.image_tokens"),
 	)
+	total := value.Get("total_tokens")
+	inconsistent := total.Exists() && (total.Type != gjson.Number || total.Float() != float64(inputTokens+outputTokens))
 	return OpenAIUsage{
+		incompleteMeter:             inconsistent || (!inputOK || !outputOK) && (inputTokens != 0 || outputTokens != 0 || cacheReadTokens > 0 || cacheCreationTokens > 0 || imageInputTokens > 0 || imageOutputTokens > 0),
 		InputTokens:                 int(inputTokens),
 		ImageInputTokens:            imageInputTokens,
 		OutputTokens:                int(outputTokens),
@@ -2751,4 +2785,38 @@ func (s *OpenAIGatewayService) replaceModelInSSEBody(body, fromModel, toModel st
 		lines[i] = s.replaceModelInSSELine(line, fromModel, toModel)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// Only an explicit, complete zero-usage rejection can cancel a dispatch.
+// Missing/null usage, a partial stream, or a previous ambiguous attempt
+// must remain available for reconciliation.
+func dailyStreamRejection(ctx context.Context, event string, data []byte, usage *OpenAIUsage, output bool) {
+	count := dailyDispatch(ctx)
+	if count == nil || event != "response.failed" || output || openAIUsageHasTokens(usage) || !gjson.ValidBytes(data) {
+		return
+	}
+	u := gjson.GetBytes(data, "response.usage")
+	for _, key := range []string{"input_tokens", "output_tokens", "total_tokens"} {
+		n := u.Get(key)
+		if key == "total_tokens" && !n.Exists() {
+			continue
+		}
+		if n.Type != gjson.Number || n.Float() != 0 {
+			return
+		}
+	}
+	count.CompareAndSwap(1, 0)
+}
+
+// Once a metered attempt produced tokens, give the handler its result and
+// prevent a second upstream dispatch against the same reservation.
+func dailyStreamError(ctx context.Context, usage *OpenAIUsage, err error) error {
+	if err == nil || !HasDailyBudget(ctx) || !openAIUsageHasTokens(usage) {
+		return nil
+	}
+	var failover *UpstreamFailoverError
+	if errors.As(err, &failover) {
+		return errors.New("upstream stream failed after metered usage")
+	}
+	return err
 }

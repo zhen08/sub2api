@@ -39,6 +39,21 @@ func (h *OpenAIGatewayHandler) CodexModels(c *gin.Context) {
 	}
 
 	ifNoneMatch := c.GetHeader("If-None-Match")
+	// A read-only budget exception must never reach pinned discovery or a
+	// scheduler fetch, including on cold caches and client_version requests.
+	if c.GetBool(middleware2.BudgetLocalModelsOnly) {
+		manifest, ok, err := h.gatewayService.BuildLocalCodexModelsFallbackManifest(c.Request.Context(), apiKey.Group, ifNoneMatch)
+		if err != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Local model list unavailable")
+			return
+		}
+		if !ok || manifest == nil {
+			h.errorResponse(c, http.StatusForbidden, "budget_unsupported_operation", "No local model list available")
+			return
+		}
+		h.writeCodexModelsResponse(c, apiKey.Group, manifest)
+		return
+	}
 	// 固定账号分支：开启后只用选定账号拉取 manifest，不经过调度器；
 	// 全部不可用/全部失败时按 FallbackToScheduler 决定回退调度器或返回错误。
 	if apiKey.Group.Platform == service.PlatformOpenAI &&

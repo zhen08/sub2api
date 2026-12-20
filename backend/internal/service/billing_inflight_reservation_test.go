@@ -96,18 +96,23 @@ func newInflightEstimateGateway(t *testing.T, channelService *ChannelService) *G
 
 func TestInflightEstimate_ChannelAliasUsesMappedModel(t *testing.T) {
 	groupID := int64(10)
+	price := 1e-6
 	ch := Channel{
-		ID:       1,
-		Status:   StatusActive,
-		GroupIDs: []int64{groupID},
+		ModelPricing: []ChannelModelPricing{{Platform: PlatformAnthropic, Models: []string{"company-model"}, BillingMode: BillingModeToken, InputPrice: &price, OutputPrice: &price}},
+		ID:           1,
+		Status:       StatusActive,
+		GroupIDs:     []int64{groupID},
 		ModelMapping: map[string]map[string]string{
-			"anthropic": {"my-alias": "claude-sonnet-4-5"},
+			"anthropic": {"my-alias": "claude-sonnet-4-5", "priced-alias": "claude-sonnet-4"},
 		},
 	}
 	cs := newTestChannelService(makeStandardRepo(ch, map[int64]string{groupID: "anthropic"}))
 	svc := newInflightEstimateGateway(t, cs)
 	apiKey := &APIKey{User: &User{ID: 1}, GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1}}
 
+	require.True(t, svc.DailyModelPriced(context.Background(), apiKey, "priced-alias"))
+	require.True(t, svc.DailyModelPriced(context.Background(), apiKey, "company-model"))
+	require.False(t, svc.DailyModelPriced(context.Background(), apiKey, "made-up-claude"))
 	// Old estimate (client model, base pricing only) → 0 → reservation bypassed.
 	_, ok := EstimateInflightReservationCost(svc.billingService, svc.cfg.Billing.InflightReservation, "my-alias", 4000, 1000, 1)
 	require.False(t, ok, "precondition: alias has no base pricing")
@@ -136,6 +141,7 @@ func TestInflightEstimate_GroupPerRequestPricing(t *testing.T) {
 	// Wildcard group token pricing is honored as well.
 	in, out := 1e-6, 2e-6
 	group.ModelPricing = []ChannelModelPricing{{Models: []string{"wild-*"}, BillingMode: BillingModeToken, InputPrice: &in, OutputPrice: &out}}
+	require.True(t, svc.DailyModelPriced(context.Background(), apiKey, "wild-custom"))
 	est, priced = svc.EstimateInflightReservation(context.Background(), apiKey, InflightEstimateRequest{Model: "wild-x", BodyBytes: 4000, MaxTokens: 500})
 	require.True(t, priced)
 	require.InDelta(t, (1000*in+500*out)*2, est, 1e-12)

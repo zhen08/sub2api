@@ -165,6 +165,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
+		if apiKeyService.Budget != nil {
+			var okBudget bool
+			apiKey, okBudget = attachBudget(c, apiKeyService.Budget, apiKey)
+			if !okBudget {
+				return
+			}
+		}
 		if cfg.RunMode == config.RunModeSimple {
 			c.Set(string(ContextKeyAPIKey), apiKey)
 			c.Set(string(ContextKeyUser), AuthSubject{

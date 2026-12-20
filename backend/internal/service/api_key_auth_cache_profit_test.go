@@ -56,10 +56,12 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 	apiKey.Group.RequirePrivacySet = true
 	apiKey.Group.ForceOpenAIUltrafast = true
 
+	apiKey.Source, apiKey.SourceID = "yunmostar", "key-37"
+	apiKey.User.Source, apiKey.User.SourceID = "yunmostar", "37"
 	snapshot := svc.snapshotFromAPIKey(context.Background(), apiKey)
 	require.NotNil(t, snapshot)
 	require.Equal(t, apiKeyAuthSnapshotVersion, snapshot.Version)
-	require.Equal(t, 29, snapshot.Version, "v29 combines local authorization with the upstream Ultra Fast field")
+	require.Equal(t, 30, snapshot.Version, "v30 includes budget ownership")
 
 	// 模拟 L2 缓存的完整 JSON 往返（与 apiKeyCache.SetAuthCache/GetAuthCache 同构）。
 	payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
@@ -70,6 +72,8 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 	materialized, used, err := svc.applyAuthCacheEntry(apiKey.Key, &restored)
 	require.NoError(t, err)
 	require.True(t, used)
+	require.Equal(t, apiKey.SourceID, materialized.SourceID)
+	require.Equal(t, apiKey.User.SourceID, materialized.User.SourceID)
 	require.NotNil(t, materialized.Group)
 	require.Equal(t, apiKey.Permissions, materialized.Permissions)
 	require.Equal(t, apiKey.Group.ModelAllowlist, materialized.Group.ModelAllowlist)
@@ -94,7 +98,7 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 // Reject older local and upstream schemas that lack merged authorization,
 // billing, RPM override, privacy, or Ultra Fast fields.
 func TestAPIKeyAuthSnapshotOldVersionEvicted(t *testing.T) {
-	for _, version := range []int{21, 22, 23, 24, 25, 26, 27, 28} {
+	for _, version := range []int{21, 22, 23, 24, 25, 26, 27, 28, 29} {
 		svc := &APIKeyService{}
 		snapshot := svc.snapshotFromAPIKey(context.Background(), profitAuthTestAPIKey())
 		require.NotNil(t, snapshot)

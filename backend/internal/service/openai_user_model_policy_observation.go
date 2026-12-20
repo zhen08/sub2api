@@ -54,11 +54,16 @@ func observeUserModelDispatch(ctx context.Context, before, after []byte, level s
 		// Earlier protocol/turn normalization may already have applied the cap.
 		// Restricted tier billing must still use the dispatched model, not fall
 		// back to the original higher-tier request. Non-GPT billing is untouched.
-		restrictedTier := (level == "terra" || level == "luna") &&
-			(actual == "gpt-6.1-terra" || actual == "gpt-6.1-sol" || actual == "gpt-6-sol" || actual == "gpt-6-luna" || actual == "gpt-5.6-luna")
-		restrictedTier = restrictedTier || (level == "sol" && actual == "gpt-6.2-sol")
+		restrictedTier := restrictedDailyTier(level, actual)
 		observation.restricted = restrictedTier
 		observation.rewritten = original != actual || restrictedTier
 		observation.mu.Unlock()
 	}
+}
+
+func restrictedDailyTier(level, actual string) bool {
+	restrictedTier := (level == "terra" || level == "luna") &&
+		(actual == "gpt-6.1-terra" || actual == "gpt-6.1-sol" || actual == "gpt-6-sol" || actual == "gpt-6-luna" || actual == "gpt-5.6-luna")
+	restrictedTier = restrictedTier || (level == "sol" && actual == "gpt-6.2-sol")
+	return restrictedTier
 }

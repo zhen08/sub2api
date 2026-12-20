@@ -736,9 +736,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 							finishReason = fr
 						}
 						grounding.Observe(geminiResp)
-						if u := extractGeminiUsage(rawBytes); u != nil {
-							usage = *u
-						}
+						usage.observeGeminiMeter(rawBytes)
 
 						for _, part := range extractGeminiParts(geminiResp) {
 							if text, ok := part["text"].(string); ok && isGeminiThoughtPart(part) {

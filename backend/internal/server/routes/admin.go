@@ -139,6 +139,22 @@ func RegisterAdminRoutes(
 }
 
 func registerYunMoStarIntegrationRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	b := admin.Group("/integrations/yunmostar")
+	b.GET("/users/:uid/daily-budget", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/daily-budgets", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/usage-rollups", h.Admin.YunMoStarIntegration.Budget)
+	b.POST("/relay-bindings", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/usage-changes", h.Admin.YunMoStarIntegration.Budget)
+	b.POST("/usage-changes/ack", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/users/:uid/usage-entries", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/budget-operations/:id", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/budget-fx", h.Admin.YunMoStarIntegration.Budget)
+	b.PUT("/users/:uid/daily-budget", h.Admin.YunMoStarIntegration.Budget)
+	b.PUT("/users/:uid/identity", h.Admin.YunMoStarIntegration.Budget)
+	b.PUT("/budget-fx", h.Admin.YunMoStarIntegration.Budget)
+	b.GET("/budget-events", h.Admin.YunMoStarIntegration.Budget)
+	b.POST("/budget-events/claim", h.Admin.YunMoStarIntegration.Budget)
+	b.POST("/budget-events/ack", h.Admin.YunMoStarIntegration.Budget)
 	relayKeys := admin.Group("/integrations/yunmostar/relay-keys")
 	{
 		relayKeys.POST("", h.Admin.YunMoStarIntegration.CreateRelayKey)

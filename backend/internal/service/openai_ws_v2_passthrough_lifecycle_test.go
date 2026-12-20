@@ -934,3 +934,62 @@ func TestPassthroughLifecycle_CapacityShedSanitizesErrorCodeAndStripsRetryAfter(
 	require.False(t, gjson.GetBytes(failedFrame, "response.error.headers").Exists())
 	require.NotContains(t, string(failedFrame), "retry-after")
 }
+
+func TestDailyBudgetWSOverlappingCreateDuringSettlement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(WithDailyBudget(context.Background()), 5*time.Second)
+	defer cancel()
+	var dispatched, admitted atomic.Int32
+	ctx.Value(budgetMarker{}).(*atomic.Pointer[dailyAttempt]).Store(&dailyAttempt{dispatched: &dispatched})
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	upstream := newStagedPassthroughConn()
+	server, done := startPassthroughLifecycleServerWithHooks(t, ctx, newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream), passthroughLifecycleAccount(), func(*gin.Context) *OpenAIWSIngressHooks {
+		return &OpenAIWSIngressHooks{
+			BeforeRequest: func(turn int, _ []byte, _ string) error {
+				if turn > 1 {
+					admitted.Add(1)
+				}
+				return nil
+			},
+			AfterTurn: func(turn int, _ *OpenAIForwardResult, err error) {
+				if turn == 1 && err == nil {
+					close(entered)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+					}
+				}
+			},
+		}
+	})
+	defer server.Close()
+	defer unblock()
+	client := dialPassthroughLifecycleClient(t, server)
+	defer client.CloseNow()
+	requirePassthroughUpstreamWrite(t, upstream, time.Second)
+	upstream.Send(`{"type":"response.created","response":{"id":"resp_first","model":"gpt-5.1"}}`)
+	_, err := readPassthroughLifecycleFrame(t, client, time.Second)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), dispatched.Load())
+	upstream.Send(`{"type":"response.failed","response":{"id":"resp_first","usage":{"input_tokens":0,"output_tokens":0}}}`)
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Zero(t, dispatched.Load())
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1"}`)))
+	_, err = readPassthroughLifecycleFrame(t, client, 2*time.Second)
+	var closed coderws.CloseError
+	require.ErrorAs(t, err, &closed)
+	require.Equal(t, "overlapping response.create is not supported", closed.Reason)
+	unblock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.Zero(t, admitted.Load())
+	require.Empty(t, upstream.writes)
+}

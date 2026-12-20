@@ -614,3 +614,46 @@ func TestUsageBillingLane_FallbackPanicOnlyFailsThatRequest(t *testing.T) {
 	require.NoError(t, results["q1"].err)
 	require.True(t, results["q1"].res.Applied)
 }
+
+func TestDailyBudgetReplayLaneDeadlineAndHandoff(t *testing.T) {
+	r := newLaneTestRepo()
+	c := NewUsageBillingLaneCombiner(r)
+	defer c.Stop()
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	r.gate["replay"] = release
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.tryReplay(ctx, &UsageBillingCommand{UserID: 17, RequestID: "replay"})
+		result <- err
+	}()
+	select {
+	case id := <-r.started:
+		require.Equal(t, "replay", id)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	started, err := c.tryReplay(ctx, &UsageBillingCommand{UserID: 17, RequestID: "busy"})
+	require.NoError(t, err)
+	require.False(t, started)
+	live := make(chan error, 1)
+	go func() {
+		_, err := c.Apply(context.Background(), &UsageBillingCommand{UserID: 17, RequestID: "live"})
+		live <- err
+	}()
+	shard := c.shardFor(17)
+	require.Eventually(t, func() bool {
+		shard.mu.Lock()
+		defer shard.mu.Unlock()
+		return len(shard.lanes[17].pending) == 1
+	}, time.Second, time.Millisecond)
+	cancel()
+	unblock()
+	require.ErrorIs(t, <-result, context.Canceled)
+	require.NoError(t, <-live)
+	require.Equal(t, "live", <-r.started)
+	require.Equal(t, 1, r.maxInflight)
+}

@@ -111,6 +111,7 @@ type antigravityCompatStreamSession struct {
 	adapter                     antigravityCompatStreamAdapter
 	writer                      *antigravityClientWriter
 	usage                       *ClaudeUsage
+	sourceMeter                 ClaudeUsage
 	pendingEvents               []apicompat.AnthropicStreamEvent
 	firstTokenMs                *int
 	startTime                   time.Time
@@ -142,6 +143,7 @@ func newAntigravityCompatStreamSession(
 }
 
 func (s *antigravityCompatStreamSession) consume(line string) {
+	s.sourceMeter.observeGeminiLine(line)
 	claudeEvents := s.processor.ProcessLine(strings.TrimRight(line, "\r\n"))
 	if len(claudeEvents) == 0 {
 		return
@@ -186,6 +188,7 @@ func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *a
 }
 
 func (s *antigravityCompatStreamSession) result(clientDisconnect bool) *antigravityStreamResult {
+	s.usage.incompleteMeter = s.sourceMeter.incompleteMeter
 	return &antigravityStreamResult{
 		usage:            s.usage,
 		firstTokenMs:     s.firstTokenMs,

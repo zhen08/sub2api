@@ -1,6 +1,8 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
+
 	"strings"
 	"time"
 
@@ -29,6 +31,8 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
+	Budget      *aibudget.Store  `json:"-"`
+	Ticket      *aibudget.Ticket `json:"-"`
 	ID          int64
 	UserID      int64
 	Key         string

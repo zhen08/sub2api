@@ -1,6 +1,8 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -298,6 +300,7 @@ type RateLimitCacheInvalidator interface {
 }
 
 type APIKeyService struct {
+	Budget                    *aibudget.Store
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
 	groupRepo                 GroupRepository

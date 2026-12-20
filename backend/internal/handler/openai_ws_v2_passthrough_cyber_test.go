@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
@@ -28,6 +29,10 @@ type openAIWSPassthroughHandlerHarness struct {
 }
 
 func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string, settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
+	return newWSHarnessWithBudget(t, upstreamURL, nil, settings...)
+}
+
+func newWSHarnessWithBudget(t *testing.T, upstreamURL string, budget *wsBudgetFixture, settings ...map[string]string) *openAIWSPassthroughHandlerHarness {
 	t.Helper()
 	gatewayCache := testutil.NewRedisGatewayCache(t)
 
@@ -74,17 +79,34 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string, sett
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 3
 
-	accountRepo := &openAIWSUsageHandlerAccountRepoStub{account: account}
+	var accountRepo service.AccountRepository = &openAIWSUsageHandlerAccountRepoStub{account: account}
+	if budget != nil && budget.bridgeFailover {
+		account.Extra["openai_apikey_responses_websockets_v2_mode"] = service.OpenAIWSIngressModeHTTPBridge
+		replacement := account
+		replacement.ID++
+		accountRepo = &openAIWSFailoverHandlerAccountRepoStub{accounts: []service.Account{account, replacement}}
+	}
 	usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 2)}
 	billingCacheSvc := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	var httpUpstream service.HTTPUpstream
+	var bills service.UsageBillingRepository
+	if budget != nil {
+		bills = budget.bills
+		httpUpstream = repository.NewHTTPUpstream(cfg)
+		usageRepo.created = make(chan *service.UsageLog, 12)
+	}
 	gatewaySvc := service.NewOpenAIGatewayService(
-		accountRepo, usageRepo, nil, nil, nil, nil, gatewayCache, cfg, nil, nil,
-		service.NewBillingService(cfg, nil), nil, billingCacheSvc, nil, &service.DeferredService{},
+		accountRepo, usageRepo, bills, nil, nil, nil, gatewayCache, cfg, nil, nil,
+		service.NewBillingService(cfg, nil), nil, billingCacheSvc, httpUpstream, &service.DeferredService{},
 		nil, nil, nil, nil, nil, settingSvc, nil,
 	)
 	concurrencyCache := &concurrencyCacheMock{
-		acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
-		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		acquireUserSlotFn: func(context.Context, int64, int, string) (bool, error) {
+			return true, nil
+		},
+		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) {
+			return budget == nil || !budget.denySlot.Load(), nil
+		},
 	}
 	h := &OpenAIGatewayHandler{
 		gatewayService:           gatewaySvc,
@@ -102,9 +124,27 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string, sett
 		GroupID: &groupID,
 		User:    &service.User{ID: 1751, Status: service.StatusActive},
 	}
+	if budget != nil {
+		if budget.bridgeFailover {
+			h.maxAccountSwitches = 1
+		}
+		apiKey.Source = service.YunMoStarSource
+		apiKey.SourceID = "ext"
+		apiKey.User.Source = service.YunMoStarSource
+		apiKey.User.SourceID = "5"
+		apiKey.Budget = budget.store
+		apiKey.Status = service.StatusActive
+		h.apiKeyService = service.NewAPIKeyService(&wsBudgetKeys{k: apiKey}, nil, nil, nil, nil, nil, cfg)
+	}
 	handlerDone := make(chan struct{})
 	router := gin.New()
+	if budget != nil {
+		router.Use(middleware.ClientRequestID())
+	}
 	router.Use(func(c *gin.Context) {
+		if budget != nil {
+			c.Request = c.Request.WithContext(service.WithDailyBudget(c.Request.Context()))
+		}
 		c.Set(string(middleware.ContextKeyAPIKey), apiKey)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: apiKey.User.ID, Concurrency: 1})
 		c.Next()

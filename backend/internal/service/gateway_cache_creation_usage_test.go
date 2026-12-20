@@ -480,8 +480,11 @@ func TestAnthropicCacheCreationNullBodyParity(t *testing.T) {
 			raw := parseClaudeUsageFromResponseBody([]byte(`{"usage":` + test.payload + `}`))
 			generic := &ClaudeUsage{}
 			(&GatewayService{}).parseSSEUsage(`{"type":"message_start","message":{"usage":`+test.payload+`}}`, generic)
-			require.Equal(t, typed, raw)
+			// Cache-only counters are preserved, but cannot certify a complete bill.
+			require.True(t, raw.incompleteMeter)
 			require.Equal(t, typed, generic)
+			typed.incompleteMeter = true
+			require.Equal(t, typed, raw)
 			require.Equal(t, test.want, raw.CacheCreationInputTokens)
 			require.Equal(t, test.present, raw.cacheCreationInputTokensPresent)
 			assertAnthropicCacheCreationRecordCosts(t, *raw, test.wantCost)

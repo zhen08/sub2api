@@ -2713,6 +2713,27 @@ const (
 	openAISlotAcquireProfitVetoed
 )
 
+// Each proxy attempt numbers its turns from one. Keep ownership here so
+// closing the connection only needs one deferred cleanup across retries.
+type openAIWSBudgetAttempt struct {
+	first service.DailyTurn
+	later sync.Map // turn number -> service.DailyTurn
+}
+
+// stop runs after the proxy returns, before any replacement admission.
+// Daily Stop is idempotent and preserves dispatched but unconfirmed charges.
+func (a *openAIWSBudgetAttempt) stop() {
+	if a.first.Stop != nil {
+		a.first.Stop()
+	}
+	a.later.Range(func(turn, _ any) bool {
+		if v, ok := a.later.LoadAndDelete(turn); ok {
+			v.(service.DailyTurn).Stop()
+		}
+		return true
+	})
+}
+
 // openAIWSTurnPricing 持有 WebSocket 连接内「当前 turn」的计费定价时刻。
 // 由 BeforeTurn 在每个 turn 开始时冻结，AfterTurn 的用量提交读取它；turn 在
 // 连接内串行推进，互斥锁只为跨用量提交 goroutine 的读取安全。
@@ -3361,10 +3382,43 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
-		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+		reason := "billing check failed"
+		if apiKey.Budget != nil {
+			if _, code, _ := service.DailyError(inflightErr); code != "" {
+				reason = code
+			}
+		}
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, reason)
 		return
 	}
-	defer inflightDone()
+	budgetAttempt := openAIWSBudgetAttempt{first: service.DailyTurn{Ticket: apiKey.Ticket, Stop: inflightDone}}
+	defer budgetAttempt.stop()
+	if apiKey.Budget != nil && apiKey.Ticket != nil {
+		// Revocation also applies to idle long-lived connections.
+		watchCtx, stopWatch := context.WithCancel(clientLifecycleCtx)
+		defer stopWatch()
+		go func(k *service.APIKey, uid int64) {
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-watchCtx.Done():
+					return
+				case <-ticker.C:
+					check, cancel := context.WithTimeout(watchCtx, 4*time.Second)
+					mode, e := k.Budget.Policy(check, uid)
+					if e == nil && mode != "disabled" {
+						_, e = h.apiKeyService.FreshBudgetKey(check, k)
+					}
+					cancel()
+					if e != nil || mode == "disabled" {
+						_ = wsConn.CloseNow()
+						return
+					}
+				}
+			}
+		}(apiKey, apiKey.Ticket.UID)
+	}
 	ctx = inflightCtx
 
 	// A WebSocket may outlive a key's remaining spending window. Recheck
@@ -3748,6 +3802,27 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
+				if apiKey.Budget != nil {
+					fresh, err := h.apiKeyService.FreshBudgetKey(wsAttemptCtx, apiKey)
+					if err != nil || !fresh.AllowsPlatform(service.PlatformOpenAI) {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "credential no longer active", nil)
+					}
+					key := *fresh
+					key.Budget = apiKey.Budget
+					if _, exists := budgetAttempt.later.Load(turn); exists {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "budget_turn_unresolved", nil)
+					}
+					stop, e := key.ReserveDailyWithPricing(wsAttemptCtx, model, func() (float64, bool) {
+						return h.gatewayService.EstimateInflightReservation(wsAttemptCtx, &key, tokenInflightEstimate(model, payload))
+					}, h.gatewayService)
+					if e != nil {
+						_, code, _ := service.DailyError(e)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, code, nil)
+					}
+					if prev, ok := budgetAttempt.later.Swap(turn, service.DailyTurn{Ticket: key.Ticket, Stop: stop}); ok {
+						prev.(service.DailyTurn).Stop()
+					}
+				}
 				return nil
 			},
 			MapRequestModel: func(turn int, originalModel string) (string, error) {
@@ -3780,6 +3855,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return mapping.MappedModel, nil
 			},
 			BeforeTurn: func(turn int) error {
+				if apiKey.Budget != nil && turn > 1 {
+					if _, ok := budgetAttempt.later.Load(turn); !ok {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "budget_turn_missing", nil)
+					}
+				}
 				// turn==1 的会话屏蔽已由握手层检查覆盖；连接内 flag 只拦截后续 turn。
 				if cyberBlockedThisConn && !h.cyberPolicyLogOnly(c, apiKey) {
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, cyberSessionBlockedClientMsg, nil)
@@ -3828,6 +3908,18 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				return checkSimpleModeTurnBilling(wsAttemptCtx)
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
+				ticket := budgetAttempt.first.Ticket
+				if turn == 1 && ticket != nil && turnErr == nil {
+					defer budgetAttempt.first.Stop()
+				}
+				if turn > 1 {
+					ticket = nil
+				}
+				if v, ok := budgetAttempt.later.LoadAndDelete(turn); ok {
+					daily := v.(service.DailyTurn)
+					ticket = daily.Ticket
+					defer daily.Stop()
+				}
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
@@ -3858,7 +3950,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				turnUsageFields := turnMapping.ToUsageFields(turnRequestedModel, turnUpstreamModel)
 				cyberMarked := service.GetOpsCyberPolicy(c) != nil
-				h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash)
+				cyberKey := apiKey
+				if apiKey.Budget != nil {
+					local := *apiKey
+					local.Ticket = ticket
+					cyberKey = &local
+				}
+				h.recordCyberPolicyIfMarked(c, cyberKey, account, subscription, turnRequestedModel, turnErr != nil, cyberBlockBody, turnUsageFields, requestPayloadHash)
 				cyberBlockedThisConn, cyberBlockPendingAfterFailover = advanceOpenAIWSCyberBlockState(
 					cyberBlockedThisConn,
 					cyberBlockPendingAfterFailover,
@@ -3866,7 +3964,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnErr,
 				)
 				if turnErr != nil {
-					if result == nil || result.ImageCount <= 0 {
+					if result == nil || result.ImageCount <= 0 && (ticket == nil || !service.HasDailyUsage(result)) {
 						return
 					}
 					// cyber 命中时该 turn 的用量已由 recordCyberPolicyIfMarked(forwardErrored=true)
@@ -3905,6 +4003,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				sessionID := service.ExtractClientSessionID(c)
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
+				if apiKey.Budget != nil {
+					local := *turnBillingAPIKey
+					local.Ticket = ticket
+					local.Budget = apiKey.Budget
+					turnBillingAPIKey = &local
+				}
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				nativeV2 := service.HasCompactionTriggerInInput(cyberBlockBody)
 				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
@@ -3992,6 +4096,25 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						writeSecurityAuditWSError(ctx, wsConn, retryDecision)
 						closeOpenAIClientWS(wsConn, securityAuditWSCloseStatus(retryDecision), securityAuditWSCloseReason(retryDecision))
 						return
+					}
+					// Only a bridge replay with a replacement payload restarts
+					// admission. First-turn account switches reuse their ticket.
+					if apiKey.Budget != nil {
+						budgetAttempt.stop()
+						fresh, e := h.apiKeyService.FreshBudgetKey(wsAttemptCtx, apiKey)
+						if e != nil || !fresh.AllowsPlatform(service.PlatformOpenAI) {
+							closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "credential no longer active")
+							return
+						}
+						key := *fresh
+						key.Budget = apiKey.Budget
+						_, stop, e := reserveInflightBalanceCtx(wsAttemptCtx, h.billingCacheService, h.gatewayService, &key, subscription, tokenInflightEstimate(retryModModel, retryModPayload))
+						if e != nil {
+							_, code, _ := service.DailyError(e)
+							closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, code)
+							return
+						}
+						budgetAttempt.first = service.DailyTurn{Ticket: key.Ticket, Stop: stop}
 					}
 					reqLog.Warn("openai.websocket_current_turn_failover_retry",
 						zap.Int64("account_id", account.ID),
@@ -4199,6 +4322,10 @@ func getContextInt64(c *gin.Context, key string) (int64, bool) {
 }
 
 func (h *OpenAIGatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
+	if service.HasDailyBudget(parent) {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	if task == nil {
 		return
 	}
@@ -4245,7 +4372,8 @@ func (h *OpenAIGatewayHandler) submitMandatoryUsageRecordTask(parent context.Con
 		return
 	}
 	task, _ = wrapUsageRecordTaskContext(parent, task)
-	if h.usageRecordWorkerPool != nil {
+	// A metered result must reach the durable settlement queue before returning.
+	if !service.HasDailyBudget(parent) && h.usageRecordWorkerPool != nil {
 		if mode := h.usageRecordWorkerPool.Submit(task); !mode.Dropped() {
 			return
 		}
@@ -5284,6 +5412,39 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 			cancel()
 		}
 	}
+	recordUsage := func(ctx context.Context, requestID string) {
+		gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
+			APIKey:             apiKey,
+			Account:            account,
+			Subscription:       subscription,
+			RequestID:          requestID,
+			Model:              model,
+			UpstreamModel:      upstreamModel,
+			PricingAt:          pricingAt,
+			Stream:             stream,
+			InputTokens:        mark.UpstreamInTok,
+			OutputTokens:       mark.UpstreamOutTok,
+			InboundEndpoint:    inboundEndpoint,
+			UpstreamEndpoint:   upstreamEndpoint,
+			UserAgent:          userAgent,
+			IPAddress:          clientIPStr,
+			SessionID:          sessionID,
+			RequestPayloadHash: requestPayloadHash,
+			APIKeyService:      apiKeySvc,
+			NativeCompactionV2: nativeCompactionV2,
+			ChannelUsageFields: channelFields,
+		})
+	}
+	// Risk event logging may run asynchronously. Metered budget writes must
+	// reach durable billing before the turn releases its own reservation.
+	if forwardErrored && gwSvc != nil && apiKey != nil && apiKey.Budget != nil {
+		if apiKey.Ticket != nil && (mark.UpstreamInTok > 0 || mark.UpstreamOutTok > 0) {
+			chargeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			recordUsage(chargeCtx, "ym-cyber:"+apiKey.Ticket.ID)
+			cancel()
+		}
+		forwardErrored = false
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -5307,27 +5468,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 			})
 		}
 		if forwardErrored && gwSvc != nil {
-			gwSvc.RecordCyberPolicyUsageLog(ctx, service.CyberPolicyUsageInput{
-				APIKey:             apiKey,
-				Account:            account,
-				Subscription:       subscription,
-				RequestID:          requestID,
-				Model:              model,
-				UpstreamModel:      upstreamModel,
-				PricingAt:          pricingAt,
-				Stream:             stream,
-				InputTokens:        mark.UpstreamInTok,
-				OutputTokens:       mark.UpstreamOutTok,
-				InboundEndpoint:    inboundEndpoint,
-				UpstreamEndpoint:   upstreamEndpoint,
-				UserAgent:          userAgent,
-				IPAddress:          clientIPStr,
-				SessionID:          sessionID,
-				RequestPayloadHash: requestPayloadHash,
-				APIKeyService:      apiKeySvc,
-				NativeCompactionV2: nativeCompactionV2,
-				ChannelUsageFields: channelFields,
-			})
+			recordUsage(ctx, requestID)
 		}
 		if opsSvc != nil {
 			enqueueOpsErrorLog(opsSvc, buildCyberPolicyOpsErrorEntry(opsMeta, mark))

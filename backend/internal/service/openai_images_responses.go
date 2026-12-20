@@ -1194,7 +1194,8 @@ func (s *OpenAIGatewayService) tryWriteOpenAIImagesStreamLimitError(c *gin.Conte
 }
 
 func (s *OpenAIGatewayService) parseOpenAIImagesSSEUsageBytes(data []byte, usage *OpenAIUsage) {
-	s.parseSSEUsageBytes(data, usage)
+	// Image generation retains partial tool usage on transport failure.
+	parseOpenAIStreamMeter(data, "", usage, false)
 	if usage == nil || !gjson.ValidBytes(data) || gjson.GetBytes(data, "type").String() != "response.completed" {
 		return
 	}

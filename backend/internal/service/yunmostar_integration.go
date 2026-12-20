@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
 	"html"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,16 +36,17 @@ var (
 // YunMoStarRelayKeyInput contains only non-secret profile metadata plus the
 // optional existing key used by the one-time migration endpoint.
 type YunMoStarRelayKeyInput struct {
-	ClientType     string         `json:"client_type"`
-	ExternalUserID string         `json:"external_user_id"`
-	Email          string         `json:"email"`
-	Username       string         `json:"username"`
-	Department     string         `json:"department"`
-	Name           string         `json:"name"`
-	Tags           []string       `json:"tags"`
-	Permissions    []string       `json:"permissions"`
-	SourceMetadata map[string]any `json:"source_metadata"`
-	CustomKey      string         `json:"key,omitempty"`
+	ExpectedPolicyVersion *int64         `json:"expected_policy_version"`
+	ClientType            string         `json:"client_type"`
+	ExternalUserID        string         `json:"external_user_id"`
+	Email                 string         `json:"email"`
+	Username              string         `json:"username"`
+	Department            string         `json:"department"`
+	Name                  string         `json:"name"`
+	Tags                  []string       `json:"tags"`
+	Permissions           []string       `json:"permissions"`
+	SourceMetadata        map[string]any `json:"source_metadata"`
+	CustomKey             string         `json:"key,omitempty"`
 }
 
 type YunMoStarRelayKeyResult struct {
@@ -202,7 +205,25 @@ func (s *YunMoStarIntegrationService) upsert(ctx context.Context, sourceKeyID st
 	defer func() { _ = tx.Rollback() }()
 	txCtx := dbent.NewTxContext(ctx, tx)
 	client := tx.Client()
-
+	if s.BudgetStore() != nil {
+		uid, err := strconv.ParseInt(input.ExternalUserID, 10, 64)
+		if err != nil || uid < 1 || strconv.FormatInt(uid, 10) != input.ExternalUserID || input.ExpectedPolicyVersion == nil {
+			return nil, ErrExternalInputInvalid
+		}
+		if _, err = client.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('ym-budget:'||$1::text,0))", input.ExternalUserID); err != nil {
+			return nil, err
+		}
+		if _, err = client.ExecContext(ctx, "INSERT INTO yms_budget_policy(uid) VALUES($1) ON CONFLICT DO NOTHING", uid); err != nil {
+			return nil, err
+		}
+		result, err := client.ExecContext(ctx, "UPDATE yms_budget_policy SET version=version WHERE uid=$1 AND version=$2 AND NOT disabled AND draining IS NULL AND mode<>'paused'", uid, *input.ExpectedPolicyVersion)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return nil, ErrExternalIdentityConflict
+		}
+	}
 	groupID, expectedPlatform, err := s.clientGroupPolicy(input.ClientType)
 	if err != nil {
 		return nil, err
@@ -414,3 +435,12 @@ func keyPrefix(key string) string {
 	}
 	return key[:12]
 }
+
+func (s *YunMoStarIntegrationService) InvalidateBudgetIdentity(ctx context.Context, uid int64) {
+	var id int64
+	if s.BudgetStore().DB.QueryRowContext(ctx, "SELECT id FROM users WHERE source='yunmostar' AND source_id=$1 AND deleted_at IS NULL", strconv.FormatInt(uid, 10)).Scan(&id) == nil {
+		s.apiKeyService.InvalidateAuthCacheByUserID(ctx, id)
+	}
+}
+
+func (s *YunMoStarIntegrationService) BudgetStore() *aibudget.Store { return s.apiKeyService.Budget }

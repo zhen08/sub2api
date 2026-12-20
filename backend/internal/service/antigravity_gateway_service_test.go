@@ -1802,7 +1802,7 @@ func TestExtractSSEUsage(t *testing.T) {
 		{
 			name:     "message_delta with output_tokens",
 			line:     `data: {"type":"message_delta","usage":{"output_tokens":42}}`,
-			expected: ClaudeUsage{OutputTokens: 42},
+			expected: ClaudeUsage{OutputTokens: 42, incompleteMeter: true},
 		},
 		{
 			name:     "non-data line ignored",
@@ -1819,13 +1819,13 @@ func TestExtractSSEUsage(t *testing.T) {
 			// 必须从这里提取输入侧字段（含 cache_read/cache_creation_input_tokens）。
 			name:     "message_start nested usage with input/cache tokens",
 			line:     `data: {"type":"message_start","message":{"id":"msg_01","usage":{"input_tokens":35576,"cache_creation_input_tokens":0,"cache_read_input_tokens":12000,"output_tokens":1}}}`,
-			expected: ClaudeUsage{InputTokens: 35576, OutputTokens: 1, CacheReadInputTokens: 12000, cacheCreationInputTokensPresent: true},
+			expected: ClaudeUsage{incompleteMeter: true, meterInput: true, InputTokens: 35576, OutputTokens: 1, CacheReadInputTokens: 12000, cacheCreationInputTokensPresent: true},
 		},
 		{
 			// message_start.message.usage.cache_creation 内的 5m/1h 明细也要解析。
 			name:     "message_start nested usage with cache_creation breakdown",
 			line:     `data: {"type":"message_start","message":{"usage":{"input_tokens":100,"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":70}}}}`,
-			expected: ClaudeUsage{InputTokens: 100, CacheCreation5mTokens: 30, CacheCreation1hTokens: 70},
+			expected: ClaudeUsage{incompleteMeter: true, meterInput: true, InputTokens: 100, CacheCreation5mTokens: 30, CacheCreation1hTokens: 70},
 		},
 	}
 	for _, tt := range tests {
@@ -1857,6 +1857,7 @@ func TestExtractSSEUsage_StreamingSequence(t *testing.T) {
 
 	require.Equal(t, 35576, usage.InputTokens, "message_start 的 input_tokens 必须被记录，否则记账会缺失输入侧 token (#2332)")
 	require.Equal(t, 12000, usage.CacheReadInputTokens, "message_start 的 cache_read_input_tokens 必须被记录")
+	require.False(t, usage.incompleteMeter)
 	require.Equal(t, 816, usage.OutputTokens, "message_delta 的最终 output_tokens 必须被记录")
 }
 

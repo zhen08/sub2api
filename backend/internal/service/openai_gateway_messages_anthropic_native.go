@@ -620,6 +620,7 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 		return OpenAIUsage{}
 	}
 	return OpenAIUsage{
+		incompleteMeter:                 u.incompleteMeter,
 		InputTokens:                     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
 		OutputTokens:                    u.OutputTokens,
 		CacheCreationInputTokens:        u.CacheCreationInputTokens,

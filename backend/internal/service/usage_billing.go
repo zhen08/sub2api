@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/aibudget"
 	"github.com/shopspring/decimal"
 )
 
@@ -17,6 +18,7 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	Daily              *aibudget.Charge
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
