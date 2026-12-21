@@ -23,6 +23,10 @@ type compositeWSUserPolicySettings struct {
 	level string
 }
 
+func (s *compositeWSUserPolicySettings) GetMultiple(context.Context, []string) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
 func (s *compositeWSUserPolicySettings) GetValue(context.Context, string) (string, error) {
 	return s.level, nil
 }

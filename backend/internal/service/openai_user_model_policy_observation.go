@@ -52,8 +52,7 @@ func observeUserModelDispatch(ctx context.Context, before, after []byte, level s
 		observation.mu.Lock()
 		observation.model = actual
 		// Earlier protocol/turn normalization may already have applied the cap.
-		// Restricted tier billing must still use the dispatched model, not fall
-		// back to the original higher-tier request. Non-GPT billing is untouched.
+		// Keep the dispatch marker for strict request pricing after conversion.
 		restrictedTier := restrictedDailyTier(level, actual)
 		observation.restricted = restrictedTier
 		observation.rewritten = original != actual || restrictedTier

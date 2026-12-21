@@ -29,7 +29,7 @@ func TestDailyBudgetFinalPriceBeforeDispatch(t *testing.T) {
 	ctx := WithDailyBudget(WithOpenAIUserModelPolicy(context.Background(), 17, nil))
 	_, err := settings.SetUserOpenAIModelPolicy(ctx, 17, "luna")
 	require.NoError(t, err)
-	key := &APIKey{ID: 1, Group: &Group{ID: 5}, Ticket: &aibudget.Ticket{ID: "test", Held: true, FX: 1}}
+	key := &APIKey{ID: 1, Group: &Group{ID: 5}, Ticket: &aibudget.Ticket{ID: "test", Requested: "gpt-6-astra", Held: true, FX: 1}}
 	ctx.Value(budgetMarker{}).(*atomic.Pointer[dailyAttempt]).Store(&dailyAttempt{limitedKey: key})
 	send := func() error {
 		req, e := http.NewRequestWithContext(ctx, "POST", "https://stub/v1/responses", strings.NewReader(`{"model":"gpt-6-astra"}`))
@@ -41,9 +41,13 @@ func TestDailyBudgetFinalPriceBeforeDispatch(t *testing.T) {
 	require.Empty(t, upstream.models)
 	zero := 0.0
 	key.Group.ModelPricing = []ChannelModelPricing{{Models: []string{"gpt-6-luna"}, BillingMode: BillingModeToken, InputPrice: &zero, OutputPrice: &zero}}
+	require.ErrorIs(t, send(), aibudget.ErrPrice)
+	require.Empty(t, upstream.models)
+	key.Group.ModelPricing[0].Models = []string{"gpt-6-astra"}
 	require.NoError(t, send())
 	require.Equal(t, []string{"gpt-6-luna"}, upstream.models)
 	cmd := buildUsageBillingCommand("free", &UsageLog{Model: "gpt-6-luna", InputTokens: 20}, &postUsageBillingParams{APIKey: key, Account: &Account{}, User: &User{}, Cost: &CostBreakdown{}, SimpleModeKeyRateLimitOnly: true})
+	require.Equal(t, "gpt-6-astra", cmd.Daily.Model)
 	require.False(t, cmd.Daily.Unpriced)
 	require.False(t, cmd.Daily.MissingUsage)
 	for _, mode := range []string{"", string(BillingModeToken), string(BillingModePerRequest), "image"} {

@@ -309,24 +309,49 @@ func TestDailyBudgetWSTurnIdentity(t *testing.T) {
 	}
 }
 
+func TestDailyBudgetRequestPriceAndRollup(t *testing.T) {
+	ctx, store := newDailyBudgetStore(t)
+	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, store.DB)})
+	defer h.clientConn.CloseNow()
+	for _, upstream := range []string{"gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna"} {
+		k := *h.apiKey
+		p := service.WithDailyBudget(ctx)
+		done, err := k.ReserveDaily(p, "gpt-6-astra", nil)
+		require.NoError(t, err)
+		defer done()
+		res := &service.OpenAIForwardResult{RequestID: upstream, Model: upstream, UpstreamModel: upstream, Usage: service.OpenAIUsage{InputTokens: 12000, OutputTokens: 800}}
+		if upstream != "gpt-6-astra" {
+			res.UserPolicyBillingModel = upstream
+		}
+		acct := &service.Account{ID: 999, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive}
+		require.NoError(t, h.handler.gatewayService.RecordUsage(p, &service.OpenAIRecordUsageInput{APIKey: &k, User: k.User, Account: acct, Result: res}))
+		var ok bool
+		require.NoError(t, store.DB.QueryRow(`SELECT state='settled' AND model=requested AND requested='gpt-6-astra' AND upstream=$2 AND cny>0 FROM yms_budget_entries WHERE id=$1`, k.Ticket.ID, upstream).Scan(&ok))
+		require.True(t, ok, upstream)
+	}
+	var ok bool
+	require.NoError(t, store.DB.QueryRow(`SELECT calls=3 AND cost=3*(SELECT cny FROM yms_budget_entries WHERE upstream='gpt-6-astra') FROM yms_budget_rollup WHERE model='gpt-6-astra'`).Scan(&ok))
+	require.True(t, ok)
+}
+
 func TestDailyBudgetFinalPricingMissing(t *testing.T) {
 	ctx, store := newDailyBudgetStore(t)
 	db := store.DB
 	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
 	defer h.clientConn.CloseNow()
 	k := *h.apiKey
-	store.Priced = func(model string) bool { return model == "gpt-5.4" }
+	store.Priced = func(model string) bool { return model == "company-special-unpriced" }
 	p := service.WithDailyBudget(ctx)
-	done, e := k.ReserveDaily(p, "gpt-5.4", nil)
+	done, e := k.ReserveDaily(p, "company-special-unpriced", nil)
 	require.NoError(t, e)
 	defer done()
-	res := &service.OpenAIForwardResult{RequestID: "missing", Model: "gpt-5.4", UpstreamModel: "company-special-unpriced", UserPolicyBillingModel: "company-special-unpriced", Usage: service.OpenAIUsage{InputTokens: 12000, OutputTokens: 800}}
+	res := &service.OpenAIForwardResult{RequestID: "missing", Model: "company-special-unpriced", UpstreamModel: "gpt-6-luna", UserPolicyBillingModel: "gpt-6-luna", Usage: service.OpenAIUsage{InputTokens: 12000, OutputTokens: 800}}
 	acct := &service.Account{ID: 999, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive}
 	require.NoError(t, h.handler.gatewayService.RecordUsage(p, &service.OpenAIRecordUsageInput{APIKey: &k, User: k.User, Account: acct, Result: res}))
 	var ok bool
 	require.NoError(t, db.QueryRow(`SELECT state='unpriced' AND cny IS NULL AND usd IS NULL AND fx_version IS NOT NULL AND uncached+output=12800 AND reserved=0 FROM yms_budget_entries WHERE id=$1`, k.Ticket.ID).Scan(&ok))
 	require.True(t, ok)
-	_, e = k.ReserveDaily(p, "gpt-5.4", nil)
+	_, e = k.ReserveDaily(p, "company-special-unpriced", nil)
 	require.ErrorIs(t, e, aibudget.ErrBusy)
 	policy, err := store.Read(ctx, "daily-budget", 5, "", "", "", 0)
 	require.NoError(t, err)

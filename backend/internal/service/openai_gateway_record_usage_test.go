@@ -1844,7 +1844,7 @@ func TestOpenAIGatewayServiceRecordUsage_ChannelMappedOverridesBillingModelWhenM
 	require.True(t, usageRepo.lastLog.ActualCost > 0, "cost must not be zero")
 }
 
-func TestOpenAIUserModelPolicyMissingPriceDoesNotChargeOriginal(t *testing.T) {
+func TestOpenAIUserModelPolicyMissingRequestPriceDoesNotChargeDispatch(t *testing.T) {
 	for _, capModel := range []string{"gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"} {
 		for _, fallback := range []string{"gpt-6", "gpt-5.4"} {
 			for _, unified := range []bool{false, true} {
@@ -1855,8 +1855,8 @@ func TestOpenAIUserModelPolicyMissingPriceDoesNotChargeOriginal(t *testing.T) {
 							userRepo := &openAIRecordUsageUserRepoStub{}
 							svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{}, nil)
 							svc.billingService = NewBillingService(svc.cfg, &PricingService{pricingData: map[string]*LiteLLMModelPricing{
-								"gpt-6-astra": {InputCostPerToken: 9e-6, OutputCostPerToken: 9e-6},
-								fallback:      {InputCostPerToken: 8e-6, OutputCostPerToken: 8e-6},
+								capModel: {InputCostPerToken: 9e-6, OutputCostPerToken: 9e-6},
+								fallback: {InputCostPerToken: 8e-6, OutputCostPerToken: 8e-6},
 							}})
 							svc.billingService.fallbackPrices = map[string]*ModelPricing{}
 							key := &APIKey{ID: 10}
@@ -1963,7 +1963,7 @@ func TestOpenAIUserModelPolicyPricingScope(t *testing.T) {
 				case "exact_catalog", "known_alias":
 					catalog.pricingData[capModel] = &LiteLLMModelPricing{InputCostPerToken: 2e-6, OutputCostPerToken: 2e-6}
 					if mode == "known_alias" {
-						result.UserPolicyBillingModel = capModel + "-high"
+						result.Model = capModel + "-high"
 					}
 				case "exact_builtin":
 					svc.billingService.fallbackPrices[capModel] = &ModelPricing{InputPricePerToken: 2e-6, OutputPricePerToken: 2e-6}
@@ -1988,7 +1988,7 @@ func TestOpenAIUserModelPolicyPricingScope(t *testing.T) {
 
 func TestOpenAIUserModelPolicyActualCharge(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, level := range []string{"terra", "luna", "full", "original"} {
+	for _, level := range []string{"sol", "terra", "luna", "full", "original"} {
 		for _, source := range []string{BillingModelSourceRequested, BillingModelSourceChannelMapped, BillingModelSourceUpstream, BillingModelSourceResponse} {
 			t.Run(level+"/"+source, func(t *testing.T) {
 				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
@@ -2019,11 +2019,9 @@ func TestOpenAIUserModelPolicyActualCharge(t *testing.T) {
 				if source == BillingModelSourceChannelMapped || source == BillingModelSourceResponse {
 					want = "gpt-5.6-sol"
 				}
-				if level == "terra" {
-					want = "gpt-6.1-terra"
-				}
-				if level == "luna" {
-					want = "gpt-6-luna"
+				if upstream := map[string]string{"sol": "gpt-6.2-sol", "terra": "gpt-6.1-terra", "luna": "gpt-6-luna"}[level]; upstream != "" {
+					require.Equal(t, upstream, result.UpstreamModel)
+					want = "gpt-6-astra"
 				}
 				expected, err := svc.billingService.CalculateCost(want, UsageTokens{InputTokens: 20, OutputTokens: 10}, 1.1)
 				require.NoError(t, err)

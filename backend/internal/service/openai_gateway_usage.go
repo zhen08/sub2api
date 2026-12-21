@@ -354,14 +354,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		result.UpstreamModel,
 		result.Model,
 	)
-	// Final policy-capped text dispatch is authoritative: do not charge the
-	// requested/remapped model, even as a fallback when cap pricing is absent.
-	policyBillingModel := result.UserPolicyBillingModel
-	if result.ImageCount > 0 || result.VideoCount > 0 || result.AudioUsage != nil || result.WebSearchCalls > 0 || result.SearchCount > 0 {
-		policyBillingModel = ""
+	// A daily ticket captures the original model even if a protocol bridge
+	// already rewrote the request. Keep dispatch evidence separate from price.
+	requestedModel := firstNonEmpty(input.OriginalModel, result.Model)
+	if apiKey.Ticket != nil {
+		requestedModel = firstNonEmpty(apiKey.Ticket.Requested, requestedModel)
 	}
-	if policyBillingModel != "" {
-		billingModels = usageBillingModelCandidates(policyBillingModel)
+	requestPricing := (result.UserPolicyBillingModel != "" || apiKey.Ticket != nil) &&
+		result.ImageCount == 0 && result.VideoCount == 0 && result.AudioUsage == nil && result.WebSearchCalls == 0
+	if requestPricing {
+		billingModels = usageBillingModelCandidates(requestedModel)
 	}
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	serviceTier := ""
@@ -414,7 +416,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		policyBillingModel != "" || result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
+		requestPricing || result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
 			result.AudioUsage != nil || result.SearchCount > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
 		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
@@ -441,7 +443,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// the Standard tier using the same channel, peak, and long-context policy.
 	// Missing restricted pricing already produced a zero-cost record and warning;
 	// do not lose that record by retrying the same unavailable price at Standard.
-	if resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier) && (policyBillingModel == "" || !isUsagePricingUnavailableError(err)) {
+	if resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier) && (!requestPricing || !isUsagePricingUnavailableError(err)) {
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
 			withCapOpenAIFastTurnTierToStandard(ctx),
 			result,
@@ -500,11 +502,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 
-	// 确定 RequestedModel（渠道映射前的原始模型）
-	requestedModel := result.Model
-	if input.OriginalModel != "" {
-		requestedModel = input.OriginalModel
-	}
 	sentModel := upstreamSentModel(result.Model, result.UpstreamModel)
 	if result.UpstreamResponseModelConflict {
 		logger.L().Warn("upstream_response_model_conflict",
@@ -771,16 +768,12 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		}
 	}
 
-	// Only the server's restricted text-dispatch marker selects strict pricing.
-	// Dedicated media/search and all original/full/no-policy paths stay unchanged.
-	if result != nil && result.UserPolicyBillingModel != "" && result.ImageCount == 0 && result.VideoCount == 0 && result.AudioUsage == nil && result.WebSearchCalls == 0 && result.SearchCount == 0 {
-		return s.calculatePolicyTextUsageCost(ctx, result, apiKey, billingModels, tokens, multiplier, serviceTier, longContextBillingGate, pricingAt)
-	}
-
-	// Token path (optional search surcharge is additive — never replaces token cost).
+	// Preserve the additive search fee when charging restricted text turns.
 	var tokenCost *CostBreakdown
 	var lastErr error
-	if len(billingModels) > 0 && billingModel != "" {
+	if result != nil && result.UserPolicyBillingModel != "" && result.ImageCount == 0 {
+		tokenCost, lastErr = s.calculatePolicyTextUsageCost(ctx, result, apiKey, billingModels, tokens, multiplier, serviceTier, longContextBillingGate, pricingAt)
+	} else if len(billingModels) > 0 && billingModel != "" {
 		for _, candidate := range billingModels {
 			candidate = strings.TrimSpace(candidate)
 			if candidate == "" {

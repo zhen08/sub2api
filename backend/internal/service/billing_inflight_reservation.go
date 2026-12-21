@@ -926,7 +926,13 @@ func (s *OpenAIGatewayService) EstimateInflightReservation(ctx context.Context, 
 	if s == nil {
 		return 0, false
 	}
-	return s.inflightEstimateDeps().estimate(ctx, apiKey, req)
+	deps := s.inflightEstimateDeps()
+	if apiKey != nil && apiKey.Budget != nil && req.Kind == InflightEstimateToken {
+		// Daily text charges follow the client model even when routing rewrites it.
+		deps.resolveMapping = nil
+		deps.accountMappedModels = nil
+	}
+	return deps.estimate(ctx, apiKey, req)
 }
 
 func HasDailyUsage(result *OpenAIForwardResult) bool {

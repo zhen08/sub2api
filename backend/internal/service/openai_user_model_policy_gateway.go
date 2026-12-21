@@ -115,8 +115,8 @@ func (s *OpenAIGatewayService) finalizeUserOpenAIModelBody(ctx context.Context, 
 		if attempt := currentDailyAttempt(ctx); attempt != nil && attempt.limitedKey != nil {
 			model := gjson.GetBytes(out, "model").String()
 			if restrictedDailyTier(level, model) {
-				// Use the same exact-card lookup as settlement. An alias or a wildcard
-				// matching the original request cannot authorize a different capped model.
+				// Admission freezes the client model before channel and tier rewrites.
+				model = attempt.limitedKey.Ticket.Requested
 				if _, e := s.calculatePolicyTextUsageCost(ctx, &OpenAIForwardResult{}, attempt.limitedKey, []string{model}, UsageTokens{InputTokens: 1}, 1, "", nil, time.Now()); e != nil {
 					return nil, aibudget.ErrPrice
 				}

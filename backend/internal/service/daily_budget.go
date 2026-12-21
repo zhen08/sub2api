@@ -198,10 +198,8 @@ func makeCharge(k *APIKey, l *UsageLog) *aibudget.Charge {
 	c := &aibudget.Charge{Ticket: *k.Ticket, USD: strconv.FormatFloat(l.ActualCost, 'f', 10, 64), Model: l.Model, Input: l.InputTokens, Read: l.CacheReadTokens, Write: l.CacheCreationTokens, Output: l.OutputTokens}
 	if l.UpstreamModel != nil {
 		c.Upstream = *l.UpstreamModel
-		if c.Upstream != "" {
-			c.Model = c.Upstream
-		}
 	}
+	c.Model = firstNonEmpty(k.Ticket.Requested, l.RequestedModel, l.Model)
 	return c
 }
 func persistDaily(ctx context.Context, s *aibudget.Store, c *UsageBillingCommand) error {
