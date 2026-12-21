@@ -187,7 +187,7 @@ func TestDailyBudgetPassthroughWS(t *testing.T) {
 	}
 	require.Equal(t, int32(5), attempts.Load())
 	var count int
-	require.NoError(t, db.QueryRow("SELECT count(*) FROM yms_budget_entries WHERE state='settled' AND cny>0").Scan(&count))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM yms_budget_entries WHERE state='settled' AND cny>0 AND requested='gpt-5.1' AND model=requested").Scan(&count))
 	require.Equal(t, 4, count)
 
 	_, err = store.Update(ctx, aibudget.Change{Actor: 1, Operation: "restore", Reason: "slot test", UID: 5, Mode: "limited", Cap: "30", Version: 5})
