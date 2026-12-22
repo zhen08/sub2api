@@ -78,6 +78,30 @@ export default {
   "fullAccessPhraseHint": "Type “{phrase}” to confirm:",
   "unknownPermission": "Unknown permission ({id})",
   "permissions": {
+    "yunmostar_dkeys": {
+      "label": "Manage relay keys",
+      "category": "YunMoStar"
+    },
+    "yunmostar_dread": {
+      "label": "View budgets and usage",
+      "category": "YunMoStar"
+    },
+    "yunmostar_dwrite": {
+      "label": "Update daily budgets",
+      "category": "YunMoStar"
+    },
+    "yunmostar_didentity": {
+      "label": "Manage identities and relay bindings",
+      "category": "YunMoStar"
+    },
+    "yunmostar_dfx": {
+      "label": "Update budget exchange rates",
+      "category": "YunMoStar"
+    },
+    "yunmostar_devents": {
+      "label": "Manage budget events and acknowledge usage changes",
+      "category": "YunMoStar"
+    },
     "accounts_didentity_dread": {
       "label": "Read account email, plan, and creation time (no tokens)",
       "category": "Accounts"

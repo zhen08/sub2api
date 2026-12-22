@@ -43,23 +43,22 @@ func (u *ClaudeUsage) observeAnthropicMeter(frame gjson.Result) {
 	}
 }
 
-func geminiMeterIncomplete(data []byte, node gjson.Result, image int64) bool {
-	prompt, cand := node.Get("promptTokenCount"), node.Get("candidatesTokenCount")
-	thoughts, cached := node.Get("thoughtsTokenCount"), node.Get("cachedContentTokenCount")
-	total := node.Get("totalTokenCount")
-	if !meterCount(prompt) || (cached.Exists() && (!meterCount(cached) || cached.Int() > prompt.Int())) ||
-		(thoughts.Exists() && !meterCount(thoughts)) || image < 0 || image > cand.Int() {
-		return true
+// A final correction may contain only cache or thought counts. Validate
+// against the accumulated raw counters, including explicit zeroes.
+func (c *geminiUsageCounters) meterIncomplete(data []byte, node, cached, thoughts, image gjson.Result) bool {
+	for _, field := range []gjson.Result{cached, thoughts, image} {
+		if field.Type != gjson.Null && !meterCount(field) {
+			c.invalidOptional = true
+		}
 	}
-	// Blocked prompts can omit candidates entirely. A missing counter on
-	// visible content must never be interpreted as an explicit zero.
-	if !meterCount(cand) && (cand.Exists() || gjson.GetBytes(data, "promptFeedback.blockReason").String() == "") {
-		return true
+	total := geminiUsageField(node, "totalTokenCount", "total_token_count")
+	if total.Type != gjson.Null {
+		c.invalidTotal = !meterCount(total) || total.Int() != int64(c.prompt)+int64(c.candidates)+int64(c.thoughts)
 	}
-	if cand.Int() == 0 && len(gjson.GetBytes(data, "candidates.#.content.parts.0").Array()) > 0 {
-		return true
-	}
-	return total.Exists() && (!meterCount(total) || total.Int() != prompt.Int()+cand.Int()+thoughts.Int())
+	blocked := gjson.GetBytes(data, "promptFeedback.blockReason").String() != ""
+	return !c.promptValid || (!c.candidatesValid && !blocked) || c.invalidOptional || c.invalidTotal ||
+		c.cached > c.prompt || c.images > c.candidates ||
+		(c.candidates == 0 && len(gjson.GetBytes(data, "candidates.#.content.parts.0").Array()) > 0)
 }
 
 // Read the original metadata before the compatibility renderer fills in
@@ -79,11 +78,20 @@ func (u *ClaudeUsage) observeGeminiLine(line string) {
 // Gemini reports cumulative usage. A content frame without fresh counters
 // invalidates the previous snapshot until a terminal meter arrives.
 func (u *ClaudeUsage) observeGeminiMeter(data []byte) {
+	var counters geminiUsageCounters
+	u.observeGeminiFrame(&counters, data)
+}
+
+func (u *ClaudeUsage) observeGeminiFrame(counters *geminiUsageCounters, data []byte) {
 	hasOutput := gjson.GetBytes(data, "candidates.0.content.parts.0").Exists()
 	finished := u.meterFinished || gjson.GetBytes(data, "candidates.0.finishReason").String() != "" ||
 		gjson.GetBytes(data, "promptFeedback.blockReason").String() != ""
 	visible := u.meterContent || hasOutput
-	if next := extractGeminiUsage(data); next != nil {
+	// New output invalidates prior candidate counts until refreshed.
+	if hasOutput {
+		counters.candidatesValid = false
+	}
+	if next := counters.observe(data); next != nil {
 		*u = *next
 		u.incompleteMeter = u.incompleteMeter || !finished || (visible && u.OutputTokens == 0)
 	} else if hasOutput || (!u.meterFinished && finished) {

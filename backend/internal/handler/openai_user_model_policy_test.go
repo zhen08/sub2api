@@ -112,7 +112,8 @@ func TestOpenAIUserModelPolicyWSTurnChargeSelection(t *testing.T) {
 			t.Run(source+"/"+model, func(t *testing.T) {
 				result := &service.OpenAIForwardResult{BillingModel: model, UserPolicyBillingModel: model}
 				mapping := service.ChannelMappingResult{MappedModel: "gpt-5.6-sol", BillingModelSource: source}
-				require.Equal(t, model, openAIWSTurnBillingModel(result, mapping, "gpt-6-astra", "gpt-6-astra"))
+				// A policy cap changes routing, while billing follows the requested text model.
+				require.Equal(t, "gpt-6-astra", openAIWSTurnBillingModel(result, mapping, "gpt-6-astra", model))
 			})
 		}
 	}

@@ -94,3 +94,16 @@ func TestDailyBudgetNativeCounters(t *testing.T) {
 	g.observeGeminiMeter([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}`))
 	require.False(t, g.incompleteMeter)
 }
+
+func TestDailyBudgetGeminiCorrectionAfterNewContentNeedsFreshOutputCount(t *testing.T) {
+	var counters geminiUsageCounters
+	var usage ClaudeUsage
+	usage.observeGeminiFrame(&counters, []byte(`{"usageMetadata":{"promptTokenCount":13,"candidatesTokenCount":4}}`))
+	usage.observeGeminiFrame(&counters, []byte(`{"candidates":[{"content":{"parts":[{"text":"more"}]}}]}`))
+	usage.observeGeminiFrame(&counters, []byte(`{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"cachedContentTokenCount":3}}`))
+	require.True(t, usage.incompleteMeter)
+	usage.observeGeminiFrame(&counters, []byte(`{"usage_metadata":{"candidates_token_count":9,"total_token_count":22}}`))
+	require.False(t, usage.incompleteMeter)
+	require.Equal(t, 10, usage.InputTokens)
+	require.Equal(t, 9, usage.OutputTokens)
+}

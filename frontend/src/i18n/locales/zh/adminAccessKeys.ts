@@ -78,6 +78,30 @@ export default {
   "fullAccessPhraseHint": "请输入“{phrase}”以确认：",
   "unknownPermission": "未知权限（{id}）",
   "permissions": {
+    "yunmostar_dkeys": {
+      "label": "陨墨星 keys",
+      "category": "陨墨星"
+    },
+    "yunmostar_dread": {
+      "label": "陨墨星 read",
+      "category": "陨墨星"
+    },
+    "yunmostar_dwrite": {
+      "label": "陨墨星 write",
+      "category": "陨墨星"
+    },
+    "yunmostar_didentity": {
+      "label": "陨墨星 identity",
+      "category": "陨墨星"
+    },
+    "yunmostar_dfx": {
+      "label": "陨墨星 fx",
+      "category": "陨墨星"
+    },
+    "yunmostar_devents": {
+      "label": "陨墨星 events",
+      "category": "陨墨星"
+    },
     "accounts_didentity_dread": {
       "label": "读取账户邮箱、套餐及创建时间（不含令牌）",
       "category": "账户"

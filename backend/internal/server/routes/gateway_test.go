@@ -187,6 +187,7 @@ func TestEveryGatewayPOSTHasExplicitCallAuditPolicy(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/v1/systemone",
+		"/v1beta/interactions",
 		"/v1beta/models/gemini-2.5-pro:generateContent",
 		"/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
 		"/antigravity/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",

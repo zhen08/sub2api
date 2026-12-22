@@ -16,6 +16,7 @@ import (
 
 func profitAuthTestAPIKey() *APIKey {
 	groupID := int64(50)
+	price8K := 0.3402
 	return &APIKey{
 		ID:      82,
 		UserID:  40,
@@ -41,6 +42,7 @@ func profitAuthTestAPIKey() *APIKey {
 			ProfitControlEnabled: true,
 			ProfitMinMargin:      0.2,
 			ProfitSafetyBuffer:   0.05,
+			ImagePrice8K:         &price8K,
 		},
 	}
 }
@@ -61,7 +63,7 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 	snapshot := svc.snapshotFromAPIKey(context.Background(), apiKey)
 	require.NotNil(t, snapshot)
 	require.Equal(t, apiKeyAuthSnapshotVersion, snapshot.Version)
-	require.Equal(t, 30, snapshot.Version, "v30 includes budget ownership")
+	require.Equal(t, 31, snapshot.Version, "v31 includes budget ownership and 8K pricing")
 
 	// 模拟 L2 缓存的完整 JSON 往返（与 apiKeyCache.SetAuthCache/GetAuthCache 同构）。
 	payload, err := json.Marshal(&APIKeyAuthCacheEntry{Snapshot: snapshot})
@@ -86,6 +88,8 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 	require.InDelta(t, 0.2, materialized.Group.ProfitMinMargin, 1e-12)
 	require.InDelta(t, 0.05, materialized.Group.ProfitSafetyBuffer, 1e-12)
 	require.InDelta(t, 0.06, materialized.Group.RateMultiplier, 1e-12)
+	require.NotNil(t, materialized.Group.ImagePrice8K)
+	require.InDelta(t, 0.3402, *materialized.Group.ImagePrice8K, 1e-12)
 
 	// 中间件语义：materialized.Group 进请求 ctx → 门必须按快照配置装上。
 	ctx := context.WithValue(context.Background(), ctxkey.Group, materialized.Group)
@@ -98,7 +102,7 @@ func TestAPIKeyAuthSnapshotProfitControlRoundtrip(t *testing.T) {
 // Reject older local and upstream schemas that lack merged authorization,
 // billing, RPM override, privacy, or Ultra Fast fields.
 func TestAPIKeyAuthSnapshotOldVersionEvicted(t *testing.T) {
-	for _, version := range []int{21, 22, 23, 24, 25, 26, 27, 28, 29} {
+	for _, version := range []int{21, 22, 23, 24, 25, 26, 27, 28, 29, 30} {
 		svc := &APIKeyService{}
 		snapshot := svc.snapshotFromAPIKey(context.Background(), profitAuthTestAPIKey())
 		require.NotNil(t, snapshot)
