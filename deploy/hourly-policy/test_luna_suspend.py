@@ -33,7 +33,7 @@ class LunaSuspendTests(unittest.TestCase):
         self.assertEqual(len(state['low_windows']), 8)
 
     def test_default_keeps_original_luna_behavior(self):
-        self.assertEqual(c.decide({}, 100, 60_000_001)['level'], 'luna')
+        self.assertEqual(c.decide({}, 100, 120_000_001)['level'], 'luna')
         self.assertEqual(c.decide({'level': 'luna'}, 100, 20_000_001)['level'], 'luna')
 
     def test_config_is_explicit_boolean_and_backwards_compatible(self):
