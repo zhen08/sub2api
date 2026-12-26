@@ -14,7 +14,7 @@ import urllib.request
 import urllib.parse
 
 
-LUNA_HOURLY_TOKEN_THRESHOLD = 60_000_000
+LUNA_HOURLY_TOKEN_THRESHOLD = 120_000_000
 
 
 class PolicyError(Exception):
