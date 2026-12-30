@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -21,6 +22,7 @@ import (
 
 // OpenAIRecordUsageInput input for recording usage
 type OpenAIRecordUsageInput struct {
+	AssistantRoute     *assistantwire.Route
 	Result             *OpenAIForwardResult
 	APIKey             *APIKey
 	User               *User
@@ -465,6 +467,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		// usage row instead of dropping it on the Standard re-evaluation.
 		if standardErr == nil && cost != nil && standardCost != nil {
 			cost.ActualCost = standardCost.ActualCost
+		}
+	}
+
+	// The private route never silently treats missing pricing as a free
+	// usage record, and an unexpected nonzero Spark price must not debit a wallet.
+	if route := input.AssistantRoute; route != nil {
+		if cost == nil || cost.pricingMissing || apiKey.Ticket == nil || route.KeyID != apiKey.ID || route.AccountID != account.ID ||
+			(route.Free && (requestedModel != assistantwire.SparkModel || cost.ActualCost != 0 || cost.TotalCost != 0)) ||
+			(!route.Free && (cost.ActualCost <= 0 || cost.TotalCost <= 0)) {
+			return assistantwire.ErrDenied
 		}
 	}
 
@@ -1594,4 +1606,35 @@ func cloneImageSizeBreakdown(input map[string]int) map[string]int {
 		output[key] = value
 	}
 	return output
+}
+
+// AssistantPriceAllowed requires actual token prices before any dispatch.
+// Only a dedicated, explicitly approved Spark group may use a zero card.
+func (s *OpenAIGatewayService) AssistantPriceAllowed(ctx context.Context, k *APIKey, call *assistantwire.Call) bool {
+	if s == nil || s.resolver == nil || k.Group == nil || k.GroupID == nil || call.Route.GroupID != k.Group.ID ||
+		!s.DailyModelPriced(ctx, k, call.Model) {
+		return false
+	}
+	r := s.resolver.Resolve(ctx, PricingInput{Group: k.Group, GroupID: k.GroupID, Model: call.Model})
+	if r == nil || r.Mode != BillingModeToken || r.BasePricing == nil {
+		return false
+	}
+	p := r.BasePricing
+	if !call.Route.Free {
+		return call.Model != assistantwire.SparkModel && p.InputPricePerToken > 0 && p.OutputPricePerToken > 0
+	}
+	if call.Model != assistantwire.SparkModel || call.Route.Platform != PlatformOpenAI || r.Source != PricingSourceGroup ||
+		len(k.Group.ModelPricing) != 1 || k.Group.LongContextPricingEnabled {
+		return false
+	}
+	card := k.Group.ModelPricing[0]
+	if len(card.Models) != 1 || card.Models[0] != call.Model || card.Platform != PlatformOpenAI ||
+		card.BillingMode != BillingModeToken || card.InputPrice == nil || card.OutputPrice == nil ||
+		*card.InputPrice != 0 || *card.OutputPrice != 0 || len(card.Intervals) > 0 || card.TimePricing != nil {
+		return false
+	}
+	return p.InputPricePerToken == 0 && p.OutputPricePerToken == 0 && p.CacheCreationPricePerToken == 0 && p.CacheReadPricePerToken == 0 &&
+		p.InputPricePerTokenPriority == 0 && p.OutputPricePerTokenPriority == 0 && p.CacheCreationPricePerTokenPriority == 0 &&
+		p.CacheReadPricePerTokenPriority == 0 && p.CacheCreation5mPrice == 0 && p.CacheCreation1hPrice == 0 &&
+		(p.CacheCreation12hPricePerToken == nil || *p.CacheCreation12hPricePerToken == 0) && p.ImageInputPricePerToken == 0 && p.ImageOutputPricePerToken == 0 && p.ImageCacheReadPricePerToken == 0
 }

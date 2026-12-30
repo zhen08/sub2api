@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
@@ -137,8 +138,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 
+	assistant := assistantwire.From(c.Request.Context())
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, reqLog)
 	if !acquired {
+		if assistant != nil && c.Writer.Status() == http.StatusTooManyRequests {
+			assistant.LocalReason = "local_capacity"
+		}
 		return
 	}
 	if userReleaseFunc != nil {
@@ -167,6 +172,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 	defer inflightRelease()
+	if assistant != nil {
+		if apiKey.Ticket == nil || !apiKey.Ticket.Held || !h.gatewayService.AssistantPriceAllowed(c.Request.Context(), apiKey, assistant) {
+			h.errorResponse(c, http.StatusForbidden, "api_error", "Assistant requires a priced model and a limited daily budget")
+			return
+		}
+		assistant.Ticket = apiKey.Ticket
+	}
 
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
 	promptCacheKey := h.gatewayService.ExtractSessionID(c, body)
@@ -191,6 +203,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	selectionCtx := c.Request.Context()
 
 	for {
+		if assistant != nil && len(failedAccountIDs) != 0 {
+			return
+		}
 		if failoverClientGone(c) {
 			return
 		}
@@ -224,6 +239,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					if assistant != nil && isOpsNoAvailableAccountError(err) && cls.Status == http.StatusServiceUnavailable {
+						assistant.LocalReason = "local_unavailable"
+					}
 				}
 				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
@@ -250,6 +268,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if assistant != nil && (account.ID != assistant.Route.AccountID || account.Platform != assistant.Route.Platform || account.Type != service.AccountTypeAPIKey || account.ProxyID != nil || len(account.GetHeaderOverrides()) != 0) {
+			releaseCompositePoolSelection(selection)
+			h.errorResponse(c, http.StatusForbidden, "api_error", "Assistant account mismatch")
+			return
+		}
 		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
 			return
 		}
@@ -387,8 +410,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, attemptPolicy.Mapping, reqModel, res.UpstreamModel)
+			var assistantRoute *assistantwire.Route
+			if assistant != nil {
+				assistantRoute = &assistant.Route
+			}
 			h.submitOpenAIUsageRecordTask(c.Request.Context(), res, func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
+					AssistantRoute:     assistantRoute,
 					Result:             res,
 					APIKey:             apiKey,
 					User:               apiKey.User,
@@ -441,7 +469,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 					}
-					if !failoverErr.ShouldRetryNextAccount() {
+					if assistant != nil || !failoverErr.ShouldRetryNextAccount() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

@@ -76,7 +76,7 @@ func budgetPlatform(method, path string) string {
 		if method == "GET" || method == "POST" {
 			return service.PlatformOpenAI
 		}
-	case "/api/v1/chat/completions", "/chat/completions", "/v1/chat/completions", "/openai/v1/chat/completions":
+	case "/internal/assistant/v1/chat/completions", "/api/v1/chat/completions", "/chat/completions", "/v1/chat/completions", "/openai/v1/chat/completions":
 		if method == "POST" {
 			return service.PlatformOpenAI
 		}

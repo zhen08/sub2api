@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
@@ -230,7 +231,16 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	// the outbound request (for example GLM xhigh is forwarded as max).
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(upstreamBody, upstreamModel, billingModel, originalModel)
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, upstreamBody, upstreamModel)
-	resp, err := s.sendCCUpstreamRequest(ctx, c, account, targetURL, upstreamBody, clientStream, token, customUA, grokCacheIdentity)
+	var resp *http.Response
+	if call := assistantwire.From(ctx); call != nil {
+		if clientStream || account.Type != AccountTypeAPIKey || account.ID != call.Route.AccountID || account.Platform != call.Route.Platform ||
+			account.ProxyID != nil || billingModel != call.Model || upstreamModel != call.Model {
+			return nil, assistantwire.ErrDenied
+		}
+		resp, err = call.Send(ctx, targetURL, upstreamBody, token)
+	} else {
+		resp, err = s.sendCCUpstreamRequest(ctx, c, account, targetURL, upstreamBody, clientStream, token, customUA, grokCacheIdentity)
+	}
 	if err != nil {
 		return nil, err
 	}

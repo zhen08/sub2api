@@ -16,6 +16,7 @@ import (
 	"time"
 
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -224,6 +225,16 @@ func runMainServer(rt *graceful.Runtime) {
 		listenAddr = ln.Addr().String()
 	}
 
+	if gate, err := assistantwire.Load(); err != nil {
+		log.Print("Assistant listener disabled due to invalid gateway configuration")
+	} else if gate != nil && cfg.RunMode != config.RunModeSimple {
+		closeTLS, err := assistantwire.ListenTLS(app.Server.Handler)
+		if err != nil {
+			log.Printf("Assistant TLS listener disabled: %v", err)
+		} else {
+			defer closeTLS()
+		}
+	}
 	serveErrCh := startHTTPServer(app.Server, rt.Listener())
 	if err := rt.NotifyReady(); err != nil {
 		log.Printf("Warning: failed to notify supervisor of readiness: %v", err)

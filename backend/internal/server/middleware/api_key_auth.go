@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -37,6 +38,7 @@ func NewAPIKeyAuthMiddleware(apiKeyService *service.APIKeyService, subscriptionS
 // usage 允许过期/配额耗尽的 Key 查询自身用量，billing 用于读取当前 Key 的倍率配置，
 // 异步生图查询允许已耗尽额度的 Key 拉取自身任务结果。
 func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscriptionService *service.SubscriptionService, cfg *config.Config) gin.HandlerFunc {
+	assistant, _ := assistantwire.Load()
 	return func(c *gin.Context) {
 		// ── 1. 提取 API Key ──────────────────────────────────────────
 		if rejectInvalidAuthAbuse(c, apiKeyService) {
@@ -98,6 +100,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// apiKey 已加载（含 User/Group）。即便后续因分组停用/Key 停用/用户停用/
 		// IP 限制等早退中断，也让 Ops 错误日志能回退取到 user/group/platform。
+		if !assistant.AllowsKey(c.Request.Context(), apiKey.ID) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
 		SetOpsFallbackAPIKey(c, apiKey)
 
 		// ── 3. 基础鉴权（始终执行） ─────────────────────────────────
@@ -158,14 +164,14 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := isAPIKeySelfServiceRead(c.Request.Method, c.Request.URL.Path) ||
+		skipBilling := assistantwire.Control(c.Request.Context()) || isAPIKeySelfServiceRead(c.Request.Method, c.Request.URL.Path) ||
 			billingInfoRequest ||
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
 			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
-		if apiKeyService.Budget != nil {
+		if apiKeyService.Budget != nil && !assistantwire.Control(c.Request.Context()) {
 			var okBudget bool
 			apiKey, okBudget = attachBudget(c, apiKeyService.Budget, apiKey)
 			if !okBudget {
@@ -304,7 +310,7 @@ func gatewayPermissionForPath(path string) string {
 	case strings.HasPrefix(path, "/gemini/"), strings.HasPrefix(path, "/v1beta/"):
 		return service.PlatformGemini
 	case strings.HasPrefix(path, "/openai/"),
-		path == "/v1/responses", path == "/v1/chat/completions", path == "/v1/models",
+		path == assistantwire.ChatPath, path == "/v1/responses", path == "/v1/chat/completions", path == "/v1/models",
 		strings.HasPrefix(path, "/v1/images"):
 		return service.PlatformOpenAI
 	case strings.HasPrefix(path, "/claude/v1/"),

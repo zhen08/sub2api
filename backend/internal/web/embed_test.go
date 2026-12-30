@@ -801,6 +801,13 @@ func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestEmbeddedFrontendBypassesAssistant(t *testing.T) {
+	require.True(t, shouldBypassEmbeddedFrontend("/internal/assistant/v1/chat/completions"))
+	require.True(t, shouldBypassEmbeddedFrontend("/internal/assistant/v1/sends/123"))
+	require.True(t, shouldBypassEmbeddedFrontend("/internal/assistant/v1/sends/123/seal"))
+	require.False(t, shouldBypassEmbeddedFrontend("/internal/assistant/v10/not-an-api"))
+}
+
 func TestEmbeddedFrontendBypassesBareAPIAliases(t *testing.T) {
 	for _, path := range []string{
 		"/chat/completions",
