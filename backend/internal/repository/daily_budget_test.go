@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -24,14 +26,17 @@ func TestDailyBudgetAtomicClaim(t *testing.T) {
 	ctx := context.Background()
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { assert.NoError(t, db.Close()) }()
 	schema := "budget_repo_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer func() {
+		_, err := db.Exec("DROP SCHEMA " + schema + " CASCADE")
+		assert.NoError(t, err)
+	}()
 	isolated, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	require.NoError(t, err)
-	defer isolated.Close()
+	defer func() { assert.NoError(t, isolated.Close()) }()
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	require.NoError(t, err)
 	_, err = isolated.Exec(string(mig) + `
@@ -150,7 +155,11 @@ func testDailyLockOrder(t *testing.T, db *sql.DB, s *aibudget.Store, repo servic
 	c.APIKeyRateLimitCost = 1
 	guard, e := db.BeginTx(ctx, nil)
 	require.NoError(t, e)
-	defer guard.Rollback()
+	defer func() {
+		if err := guard.Rollback(); !errors.Is(err, sql.ErrTxDone) {
+			assert.NoError(t, err)
+		}
+	}()
 	_, e = guard.Exec("SELECT id FROM users WHERE id=7 FOR UPDATE")
 	require.NoError(t, e)
 	done := make(chan error, 2)
@@ -160,10 +169,12 @@ func testDailyLockOrder(t *testing.T, db *sql.DB, s *aibudget.Store, repo servic
 		done <- e
 	}()
 	wait := func(granted bool) {
-		require.Eventually(t, func() bool {
+		require.EventuallyWithT(t, func(check *assert.CollectT) {
 			var ok bool
-			db.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted=$1 AND classid::bigint=(hashtextextended('ym-budget:7',0)>>32 & 4294967295))", granted).Scan(&ok)
-			return ok
+			err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted=$1 AND classid::bigint=(hashtextextended('ym-budget:7',0)>>32 & 4294967295))", granted).Scan(&ok)
+			if assert.NoError(check, err) {
+				assert.True(check, ok, "waiting for advisory lock granted=%t", granted)
+			}
 		}, 4*time.Second, time.Millisecond*10)
 	}
 	wait(true)

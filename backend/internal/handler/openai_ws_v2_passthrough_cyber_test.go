@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/testutil"
@@ -92,7 +91,7 @@ func newWSHarnessWithBudget(t *testing.T, upstreamURL string, budget *wsBudgetFi
 	var bills service.UsageBillingRepository
 	if budget != nil {
 		bills = budget.bills
-		httpUpstream = repository.NewHTTPUpstream(cfg)
+		httpUpstream = testutil.NewHTTPUpstream(cfg)
 		usageRepo.created = make(chan *service.UsageLog, 12)
 	}
 	gatewaySvc := service.NewOpenAIGatewayService(

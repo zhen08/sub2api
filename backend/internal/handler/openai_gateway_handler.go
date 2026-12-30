@@ -2763,6 +2763,16 @@ type openAIWSBudgetAttempt struct {
 	later sync.Map // turn number -> service.DailyTurn
 }
 
+// Only DailyTurn values are stored in later. A broken invariant must not
+// silently turn a metered turn into an unmetered one.
+func mustWSBudgetTurn(value any) service.DailyTurn {
+	daily, ok := value.(service.DailyTurn)
+	if !ok {
+		panic("unexpected WebSocket budget turn type")
+	}
+	return daily
+}
+
 // stop runs after the proxy returns, before any replacement admission.
 // Daily Stop is idempotent and preserves dispatched but unconfirmed charges.
 func (a *openAIWSBudgetAttempt) stop() {
@@ -2771,7 +2781,7 @@ func (a *openAIWSBudgetAttempt) stop() {
 	}
 	a.later.Range(func(turn, _ any) bool {
 		if v, ok := a.later.LoadAndDelete(turn); ok {
-			v.(service.DailyTurn).Stop()
+			mustWSBudgetTurn(v).Stop()
 		}
 		return true
 	})
@@ -3863,7 +3873,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, code, nil)
 					}
 					if prev, ok := budgetAttempt.later.Swap(turn, service.DailyTurn{Ticket: key.Ticket, Stop: stop}); ok {
-						prev.(service.DailyTurn).Stop()
+						mustWSBudgetTurn(prev).Stop()
 					}
 				}
 				return nil
@@ -3959,7 +3969,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					ticket = nil
 				}
 				if v, ok := budgetAttempt.later.LoadAndDelete(turn); ok {
-					daily := v.(service.DailyTurn)
+					daily := mustWSBudgetTurn(v)
 					ticket = daily.Ticket
 					defer daily.Stop()
 				}

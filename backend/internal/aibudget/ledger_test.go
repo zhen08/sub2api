@@ -14,6 +14,27 @@ import (
 	"time"
 )
 
+func closeTestDB(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if err := db.Close(); err != nil {
+		t.Errorf("close budget test database: %v", err)
+	}
+}
+
+func dropTestSchema(t *testing.T, db *sql.DB, schema string) {
+	t.Helper()
+	if _, err := db.Exec("DROP SCHEMA " + schema + " CASCADE"); err != nil {
+		t.Errorf("drop budget test schema %s: %v", schema, err)
+	}
+}
+
+func rollbackTestTx(t *testing.T, tx *sql.Tx) {
+	t.Helper()
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		t.Errorf("roll back budget test transaction: %v", err)
+	}
+}
+
 func TestBudgetLedger(t *testing.T) {
 	dsn := os.Getenv("YMS_TEST_PG")
 	if dsn == "" {
@@ -23,7 +44,7 @@ func TestBudgetLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer closeTestDB(t, db)
 	ctx := context.Background()
 	must := func(err error) {
 		t.Helper()
@@ -34,10 +55,10 @@ func TestBudgetLedger(t *testing.T) {
 	schema := "budget_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	must(err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer dropTestSchema(t, db, schema)
 	testdb, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	must(err)
-	defer testdb.Close()
+	defer closeTestDB(t, testdb)
 	raw, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	must(err)
 	_, err = testdb.Exec(string(raw))
@@ -81,7 +102,7 @@ func TestBudgetLedger(t *testing.T) {
 	settle := func(ticket *Ticket, x string) {
 		tx, e := testdb.Begin()
 		must(e)
-		defer tx.Rollback()
+		defer rollbackTestTx(t, tx)
 		c := &Charge{Ticket: *ticket, USD: x, Model: "known"}
 		must(Prepare(ctx, tx, c))
 		must(Settle(ctx, tx, c))
@@ -126,7 +147,7 @@ func TestDailyBudgetLiveMidnight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer closeTestDB(t, db)
 	schema := "ym_midnight_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	must := func(e error) {
 		t.Helper()
@@ -136,10 +157,10 @@ func TestDailyBudgetLiveMidnight(t *testing.T) {
 	}
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	must(err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer dropTestSchema(t, db, schema)
 	isolated, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	must(err)
-	defer isolated.Close()
+	defer closeTestDB(t, isolated)
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	must(err)
 	_, err = isolated.Exec(string(mig))
@@ -163,7 +184,7 @@ func TestDailyBudgetLiveMidnight(t *testing.T) {
 	settle := func(ticket *Ticket) {
 		tx, e := isolated.Begin()
 		must(e)
-		defer tx.Rollback()
+		defer rollbackTestTx(t, tx)
 		c := &Charge{Ticket: *ticket, USD: "1", Model: "test"}
 		must(Prepare(ctx, tx, c))
 		must(Settle(ctx, tx, c))
@@ -190,7 +211,7 @@ func TestBudgetTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer closeTestDB(t, db)
 	schema := "transition_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	must := func(e error) {
 		t.Helper()
@@ -200,10 +221,10 @@ func TestBudgetTransition(t *testing.T) {
 	}
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	must(err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer dropTestSchema(t, db, schema)
 	isolated, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	must(err)
-	defer isolated.Close()
+	defer closeTestDB(t, isolated)
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	must(err)
 	_, err = isolated.Exec(string(mig))
@@ -224,7 +245,7 @@ func TestBudgetTransition(t *testing.T) {
 	settle := func(ticket *Ticket, usd string) {
 		tx, e := isolated.Begin()
 		must(e)
-		defer tx.Rollback()
+		defer rollbackTestTx(t, tx)
 		c := &Charge{Ticket: *ticket, USD: usd, Model: "demo"}
 		must(Prepare(ctx, tx, c))
 		must(Settle(ctx, tx, c))
@@ -333,7 +354,7 @@ func TestBudgetTwoStores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer closeTestDB(t, db)
 	schema := "multi_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	must := func(e error) {
 		t.Helper()
@@ -343,12 +364,12 @@ func TestBudgetTwoStores(t *testing.T) {
 	}
 	_, err = db.Exec("CREATE SCHEMA " + schema)
 	must(err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer dropTestSchema(t, db, schema)
 	var stores [2]Store
 	for i := range stores {
 		pool, e := sql.Open("postgres", dsn+"&search_path="+schema)
 		must(e)
-		defer pool.Close()
+		defer closeTestDB(t, pool)
 		pool.SetMaxOpenConns(25)
 		pool.SetMaxIdleConns(25)
 		stores[i] = Store{DB: pool, Priced: func(string) bool { return true }}
@@ -401,12 +422,12 @@ func TestBudgetInitialFXConvertsSameDayOnly(t *testing.T) {
 	}
 	db, err := sql.Open("postgres", dsn)
 	must(err)
-	defer db.Close()
+	defer closeTestDB(t, db)
 	db.SetMaxOpenConns(1)
 	schema := "ym_initial_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = db.Exec("CREATE SCHEMA " + schema + "; SET search_path TO " + schema)
 	must(err)
-	defer db.Exec("DROP SCHEMA " + schema + " CASCADE")
+	defer dropTestSchema(t, db, schema)
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	must(err)
 	_, err = db.Exec(string(mig))
@@ -423,7 +444,7 @@ func TestBudgetInitialFXConvertsSameDayOnly(t *testing.T) {
 	post := func(ticket *Ticket) {
 		tx, e := db.Begin()
 		must(e)
-		defer tx.Rollback()
+		defer rollbackTestTx(t, tx)
 		c := &Charge{Ticket: *ticket, Model: "model", USD: "4"}
 		must(Prepare(ctx, tx, c))
 		must(Settle(ctx, tx, c))

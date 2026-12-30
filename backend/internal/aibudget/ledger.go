@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"log/slog"
 	"sync/atomic"
 	"time"
 )
@@ -40,6 +41,19 @@ type Charge struct {
 	USD                        string
 	Model, Upstream            string
 	Input, Read, Write, Output int
+}
+
+// Cleanup errors must not replace the original admission or settlement error.
+func rollbackTx(tx *sql.Tx) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		slog.Warn("daily budget transaction rollback failed", "error", err)
+	}
+}
+
+func closeRows(rows *sql.Rows) {
+	if err := rows.Close(); err != nil {
+		slog.Warn("daily budget result cleanup failed", "error", err)
+	}
 }
 
 func Today() string { return time.Now().In(Zone).Format(time.DateOnly) }
@@ -137,7 +151,7 @@ func (s *Store) admitPolicy(ctx context.Context, t *Ticket, m string, estimate f
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer rollbackTx(tx)
 	if m == "unlimited" {
 		_, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('ym-budget:'||$1::text,0))", fmt.Sprint(uid))
 	} else {
@@ -301,7 +315,7 @@ func (s *Store) Release(ctx context.Context, t *Ticket) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackTx(tx)
 	if err = lock(ctx, tx, t.UID); err != nil {
 		return err
 	}

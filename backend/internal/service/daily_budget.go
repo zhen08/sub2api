@@ -273,7 +273,7 @@ func replayDaily(ctx context.Context, s *aibudget.Store, bills UsageBillingRepos
 			slog.Error("release budget replay claims", "error", e)
 		}
 	}()
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type item struct {
 		id  string
 		cmd UsageBillingCommand
@@ -300,7 +300,9 @@ func replayDaily(ctx context.Context, s *aibudget.Store, bills UsageBillingRepos
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	rows.Close()
+	if err = rows.Close(); err != nil {
+		return err
+	}
 	var workers errgroup.Group
 	workers.SetLimit(4)
 	for _, items := range groups {

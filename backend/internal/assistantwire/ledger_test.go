@@ -30,7 +30,7 @@ func TestAssistantSealAndArm(t *testing.T) {
 	open := func() *sql.DB {
 		db, err := sql.Open("postgres", "host=/work/g dbname=postgres user=lab sslmode=disable connect_timeout=3 statement_timeout=5000")
 		require.NoError(t, err)
-		t.Cleanup(func() { db.Close() })
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
 		var isolated bool
 		require.NoError(t, db.QueryRow("SELECT current_setting('listen_addresses')='' AND current_setting('data_directory')='/work/g/db' AND inet_server_addr() IS NULL").Scan(&isolated))
 		require.True(t, isolated)

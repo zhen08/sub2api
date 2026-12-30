@@ -30,7 +30,10 @@ func TestDailyBudgetFinalPriceBeforeDispatch(t *testing.T) {
 	_, err := settings.SetUserOpenAIModelPolicy(ctx, 17, "luna")
 	require.NoError(t, err)
 	key := &APIKey{ID: 1, Group: &Group{ID: 5}, Ticket: &aibudget.Ticket{ID: "test", Requested: "gpt-6-astra", Held: true, FX: 1}}
-	ctx.Value(budgetMarker{}).(*atomic.Pointer[dailyAttempt]).Store(&dailyAttempt{limitedKey: key})
+	slot, ok := ctx.Value(budgetMarker{}).(*atomic.Pointer[dailyAttempt])
+	require.True(t, ok)
+	require.NotNil(t, slot)
+	slot.Store(&dailyAttempt{limitedKey: key})
 	send := func() error {
 		req, e := http.NewRequestWithContext(ctx, "POST", "https://stub/v1/responses", strings.NewReader(`{"model":"gpt-6-astra"}`))
 		require.NoError(t, e)

@@ -21,9 +21,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/aibudget"
 	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	mw "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	_ "github.com/lib/pq"
@@ -150,7 +150,7 @@ func TestAssistantPrivateGateway(t *testing.T) {
 				accounts = nil
 			}
 			repo := openAIImagesSizeRoutingAccountRepo{openAIImagesFailoverAccountRepo{accounts: accounts}}
-			bills := repository.NewUsageBillingRepository(nil, db)
+			bills := testutil.NewUsageBillingRepository(db)
 			pricing := service.NewBillingService(cfg, nil)
 			gateway := service.NewOpenAIGatewayService(repo, &compositePoolUsageLogRepo{}, bills, nil, nil, nil, nil, cfg, nil, nil, pricing, nil, nil, nil, service.NewDeferredService(nil, nil, 0), nil, nil, service.NewModelPricingResolver(nil, pricing), nil, nil, service.NewSettingService(&userPolicyHandlerSettings{values: map[string]string{}}, cfg), nil)
 			// Omit Redis eligibility lookups. Standard mode still executes Apply on PostgreSQL.

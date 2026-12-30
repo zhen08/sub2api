@@ -49,10 +49,10 @@ func privateHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		send := strings.TrimPrefix(path, Prefix+"/sends/")
-		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-			!(r.Method == http.MethodPost && path == ChatPath ||
-				r.Method == http.MethodGet && canonicalUUID(send) ||
-				r.Method == http.MethodPost && strings.HasSuffix(send, "/seal") && canonicalUUID(strings.TrimSuffix(send, "/seal"))) {
+		valid := r.Method == http.MethodPost && path == ChatPath ||
+			r.Method == http.MethodGet && canonicalUUID(send) ||
+			r.Method == http.MethodPost && strings.HasSuffix(send, "/seal") && canonicalUUID(strings.TrimSuffix(send, "/seal"))
+		if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || !valid {
 			http.NotFound(w, r)
 			return
 		}

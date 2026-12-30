@@ -28,7 +28,7 @@ func (l recoveryLedger) Apply(ctx context.Context, c *UsageBillingCommand) (*Usa
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = aibudget.Prepare(ctx, tx, c.Daily); err != nil {
 		return nil, err
 	}
@@ -113,7 +113,9 @@ func TestDailyBudgetProcessRecovery(t *testing.T) {
 	require.Zero(t, count)
 	require.NoError(t, db.QueryRow("SELECT count(*) FROM yms_budget_reviews").Scan(&count))
 	require.Equal(t, 3, count)
-	cmd := exec.Command(os.Args[0], "-test.run=^TestDailyBudgetProcessRecovery$")
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDailyBudgetProcessRecovery$")
 	cmd.Env = append(os.Environ(), "YMS_TEST_CRASH_CHILD="+schema)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -141,14 +143,17 @@ func newRecoveryStore(t *testing.T, ctx context.Context, dsn string) (*aibudget.
 	}
 	root, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	t.Cleanup(func() { root.Close() })
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	schema := "ym_crash_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = root.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
-	t.Cleanup(func() { root.Exec("DROP SCHEMA " + schema + " CASCADE") })
+	t.Cleanup(func() {
+		_, err := root.Exec("DROP SCHEMA " + schema + " CASCADE")
+		require.NoError(t, err)
+	})
 	db, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(mig) + `INSERT INTO yms_budget_clients VALUES('relay-42',15,'codex');`)
@@ -310,7 +315,7 @@ func TestDailyBudgetRecoveryLocks(t *testing.T) {
 	}
 	tx, e := s.DB.BeginTx(ctx, nil)
 	require.NoError(t, e)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	charge := func(x *aibudget.Ticket) *aibudget.Charge {
 		return &aibudget.Charge{Ticket: *x, Model: "gpt-5.1", USD: "1", Input: 100}
 	}
@@ -444,7 +449,7 @@ func TestDailyBudgetBusyReplayBackoff(t *testing.T) {
 	other, _ := newRecoveryStore(t, ctx, os.Getenv("YMS_TEST_PG"))
 	tx, e := other.DB.Begin()
 	require.NoError(t, e)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, e = tx.Exec("select pg_advisory_xact_lock(hashtextextended('ym-budget:16',0))")
 	require.NoError(t, e)
 	for i := 0; i < 7; i++ {
@@ -535,7 +540,7 @@ func TestDailyBudgetDrainLockIsolation(t *testing.T) {
 	}
 	tx, e := s.DB.Begin()
 	require.NoError(t, e)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, e = tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('ym-budget:16',0))")
 	require.NoError(t, e)
 	for range 2 {

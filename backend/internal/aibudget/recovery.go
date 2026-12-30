@@ -18,7 +18,7 @@ func (s *Store) RecoverExpired(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var users []int64
 	for rows.Next() {
 		var uid int64
@@ -52,7 +52,7 @@ func (s *Store) expireUser(ctx context.Context, uid int64) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackTx(tx)
 	acquired, err := tryUserLock(ctx, tx, uid)
 	if err != nil || !acquired {
 		return err
@@ -112,7 +112,7 @@ func (s *Store) RecoverFX(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	type item struct {
 		day time.Time
 		uid int64
@@ -145,7 +145,7 @@ func (s *Store) convertMissing(ctx context.Context, uid int64, day string) error
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer rollbackTx(tx)
 	acquired, err := tryUserLock(ctx, tx, uid)
 	if err != nil || !acquired {
 		return err

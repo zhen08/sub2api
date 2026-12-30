@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/aibudget"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,10 +28,10 @@ func TestDailyBudgetLaneRecovery(t *testing.T) {
 	}
 	tx, e := s.DB.Begin()
 	require.NoError(t, e)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	_, e = tx.Exec("select pg_advisory_xact_lock(hashtextextended('ym-budget:16',0))")
 	require.NoError(t, e)
-	lanes := service.NewUsageBillingLaneCombiner(repository.NewUsageBillingRepository(nil, s.DB))
+	lanes := service.NewUsageBillingLaneCombiner(testutil.NewUsageBillingRepository(s.DB))
 	defer lanes.Stop()
 	require.NoError(t, service.DailyBudgetRecoveryForTest(ctx, s, lanes))
 	var ok bool

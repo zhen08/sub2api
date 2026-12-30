@@ -40,7 +40,7 @@ func TestDailyBudgetManifestExceptions(t *testing.T) {
 	}
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	defer db.Close()
+	defer func() { require.NoError(t, db.Close()) }()
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec("CREATE TEMP TABLE yms_budget_policy(uid bigint,mode text,disabled boolean,draining text)")
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ func TestDailyBudgetRoutes(t *testing.T) {
 	}
 	db, e := sql.Open("postgres", os.Getenv("YMS_TEST_PG"))
 	require.NoError(t, e)
-	defer db.Close()
+	defer func() { require.NoError(t, db.Close()) }()
 	db.SetMaxOpenConns(1)
 	_, e = db.Exec("create temp table yms_budget_policy(uid bigint,mode text, disabled boolean,draining text);insert into yms_budget_policy values(5,'unlimited',false,null)")
 	require.NoError(t, e)

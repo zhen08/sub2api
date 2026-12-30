@@ -67,7 +67,7 @@ func (s *Store) update(ctx context.Context, c Change, background bool) (json.Raw
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer rollbackTx(tx)
 	if background {
 		// Do not let one busy account exhaust the whole recovery pass.
 		acquired, err := tryUserLock(ctx, tx, c.UID)
@@ -249,7 +249,7 @@ func (s *Store) ResumeDrains(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer closeRows(rows)
 	var changes []Change
 	for rows.Next() {
 		var raw []byte

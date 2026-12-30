@@ -50,7 +50,8 @@ func (c *Call) Send(ctx context.Context, target string, body []byte, token strin
 	if err != nil {
 		return nil, errUpstream
 	}
-	defer resp.Body.Close()
+	// Close the original body even after replacing it with a replayable reader.
+	defer func(body io.ReadCloser) { _ = body.Close() }(resp.Body)
 	c.Status = resp.StatusCode
 	b, err := io.ReadAll(io.LimitReader(resp.Body, MaxBody+1))
 	if err != nil || len(b) > MaxBody || resp.StatusCode != http.StatusOK || !c.parseMeter(b) {

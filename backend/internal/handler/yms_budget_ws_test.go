@@ -15,9 +15,9 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/aibudget"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
-	"github.com/Wei-Shaw/sub2api/internal/repository"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -35,6 +35,9 @@ func (s *wsBudgetKeys) GetByKeyForAuth(context.Context, string) (*service.APIKey
 	return &k, nil
 }
 
+// Both endpoints may already be closed by a terminal frame or test cleanup.
+func closeBudgetWS(c *coderws.Conn) { _ = c.CloseNow() }
+
 type wsBudgetFixture struct {
 	store          *aibudget.Store
 	bills          service.UsageBillingRepository
@@ -50,14 +53,17 @@ func newDailyBudgetStore(t *testing.T) (context.Context, *aibudget.Store) {
 	}
 	root, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
-	t.Cleanup(func() { root.Close() })
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
 	schema := "ym_ws_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	_, err = root.Exec("CREATE SCHEMA " + schema)
 	require.NoError(t, err)
-	t.Cleanup(func() { root.Exec("DROP SCHEMA " + schema + " CASCADE") })
+	t.Cleanup(func() {
+		_, err := root.Exec("DROP SCHEMA " + schema + " CASCADE")
+		require.NoError(t, err)
+	})
 	db, err := sql.Open("postgres", dsn+"&search_path="+schema)
 	require.NoError(t, err)
-	t.Cleanup(func() { db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	require.NoError(t, err)
 	_, err = db.Exec(string(mig) + `
@@ -95,7 +101,7 @@ func TestDailyBudgetPassthroughWS(t *testing.T) {
 		if e != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer closeBudgetWS(conn)
 		for n := 1; n < 4; n++ {
 			if _, _, e = conn.Read(ctx); e != nil {
 				return
@@ -107,8 +113,8 @@ func TestDailyBudgetPassthroughWS(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)})
+	defer closeBudgetWS(h.clientConn)
 	request := []byte(`{"type":"response.create","model":"gpt-5.1","prompt_cache_key":"budget-session","input":"test"}`)
 	for n := 1; n <= 2; n++ {
 		require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, request))
@@ -192,7 +198,7 @@ func TestDailyBudgetPassthroughWS(t *testing.T) {
 
 	_, err = store.Update(ctx, aibudget.Change{Actor: 1, Operation: "restore", Reason: "slot test", UID: 5, Mode: "limited", Cap: "30", Version: 5})
 	require.NoError(t, err)
-	fixture := &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)}
+	fixture := &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)}
 	other := newWSHarnessWithBudget(t, upstream.URL, fixture)
 	require.NoError(t, other.clientConn.Write(ctx, coderws.MessageText, request))
 	_, _, err = other.clientConn.Read(ctx)
@@ -229,8 +235,8 @@ func TestDailyBudgetFailedStream(t *testing.T) {
 		fmt.Fprintf(w, "event: response.failed\ndata: "+`{"type":"response.failed","response":{"id":"fail_%d","model":"gpt-5.1","status":"failed","error":{"code":"invalid_request_error","message":"bad input"}%s}}`+"\n\ndata: [DONE]\n\n", n, usage)
 	}))
 	defer upstream.Close()
-	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)})
+	defer closeBudgetWS(h.clientConn)
 	for n := 1; n <= 9; n++ {
 		key := *h.apiKey
 		w := httptest.NewRecorder()
@@ -263,7 +269,7 @@ func TestDailyBudgetWSTurnIdentity(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer conn.CloseNow()
+				defer closeBudgetWS(conn)
 				for {
 					if _, _, err = conn.Read(ctx); err != nil {
 						return
@@ -275,8 +281,8 @@ func TestDailyBudgetWSTurnIdentity(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
-			defer h.clientConn.CloseNow()
+			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)})
+			defer closeBudgetWS(h.clientConn)
 			request := []byte(`{"type":"response.create","model":"gpt-5.1","input":"test"}`)
 			turns := 1
 			if id != "" {
@@ -311,8 +317,8 @@ func TestDailyBudgetWSTurnIdentity(t *testing.T) {
 
 func TestDailyBudgetRequestPriceAndRollup(t *testing.T) {
 	ctx, store := newDailyBudgetStore(t)
-	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, store.DB)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(store.DB)})
+	defer closeBudgetWS(h.clientConn)
 	for _, upstream := range []string{"gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna"} {
 		k := *h.apiKey
 		p := service.WithDailyBudget(ctx)
@@ -337,8 +343,8 @@ func TestDailyBudgetRequestPriceAndRollup(t *testing.T) {
 func TestDailyBudgetFinalPricingMissing(t *testing.T) {
 	ctx, store := newDailyBudgetStore(t)
 	db := store.DB
-	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, "http://127.0.0.1:1", &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)})
+	defer closeBudgetWS(h.clientConn)
 	k := *h.apiKey
 	store.Priced = func(model string) bool { return model == "company-special-unpriced" }
 	p := service.WithDailyBudget(ctx)
@@ -389,7 +395,7 @@ func TestDailyBudgetWSTerminalOutcomes(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer conn.CloseNow()
+		defer closeBudgetWS(conn)
 		for i, usage := range []string{`,"usage":{"input_tokens":0,"output_tokens":0}`, "", `,"usage":{"input_tokens":300,"output_tokens":10}`} {
 			if _, _, err = conn.Read(ctx); err != nil {
 				return
@@ -405,8 +411,8 @@ func TestDailyBudgetWSTerminalOutcomes(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, db)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(db)})
+	defer closeBudgetWS(h.clientConn)
 	for n := 1; n <= 3; n++ {
 		require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","input":"test"}`)))
 		_, data, err := h.clientConn.Read(ctx)
@@ -418,7 +424,7 @@ func TestDailyBudgetWSTerminalOutcomes(t *testing.T) {
 		require.Equal(t, max(0, n-2), paid)
 		require.Equal(t, n-1, count)
 	}
-	h.clientConn.CloseNow()
+	closeBudgetWS(h.clientConn)
 	select {
 	case <-h.handlerDone:
 	case <-ctx.Done():
@@ -445,8 +451,8 @@ func TestDailyBudgetWSBridgeFailoverAtEightyPercent(t *testing.T) {
 				fmt.Fprintf(w, "data: "+`{"type":"response.completed","response":{"id":"resp_%d","model":"gpt-5.1","output":[],"usage":{"input_tokens":1000,"output_tokens":20}}}`+"\n\n", n)
 			}))
 			defer upstream.Close()
-			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: repository.NewUsageBillingRepository(nil, store.DB), bridgeFailover: true})
-			defer h.clientConn.CloseNow()
+			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: store, bills: testutil.NewUsageBillingRepository(store.DB), bridgeFailover: true})
+			defer closeBudgetWS(h.clientConn)
 			for turn := 1; turn <= 3; turn++ {
 				payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-5.1","input":[{"role":"user","content":"question-%d"}]}`, turn)
 				require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, []byte(payload)))
@@ -454,7 +460,7 @@ func TestDailyBudgetWSBridgeFailoverAtEightyPercent(t *testing.T) {
 				require.NoError(t, err)
 				require.Contains(t, string(data), "response.completed")
 			}
-			h.clientConn.CloseNow()
+			closeBudgetWS(h.clientConn)
 			select {
 			case <-h.handlerDone:
 			case <-ctx.Done():
@@ -543,8 +549,8 @@ data: [DONE]
 `)
 	}))
 	defer upstream.Close()
-	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: s, bills: repository.NewUsageBillingRepository(nil, s.DB)})
-	defer h.clientConn.CloseNow()
+	h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: s, bills: testutil.NewUsageBillingRepository(s.DB)})
+	defer closeBudgetWS(h.clientConn)
 	for n := 1; n <= 2; n++ {
 		key := *h.apiKey
 		w := httptest.NewRecorder()
@@ -580,7 +586,7 @@ data: [DONE]
 	require.NoError(t, s.Release(ctx, &aibudget.Ticket{ID: id, UID: 5, Held: true}))
 	tx, err := s.DB.BeginTx(ctx, nil)
 	require.NoError(t, err)
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	require.NoError(t, aibudget.DiscardDuplicate(ctx, tx, &aibudget.Charge{Ticket: aibudget.Ticket{ID: id, UID: 5, Held: true}, MissingUsage: true}))
 	require.NoError(t, tx.Commit())
 	for _, want := range []bool{true, false} {
@@ -606,7 +612,7 @@ func TestDailyBudgetWSMissingUsage(t *testing.T) {
 				if err != nil {
 					return
 				}
-				defer conn.CloseNow()
+				defer closeBudgetWS(conn)
 				if _, _, err = conn.Read(ctx); err != nil {
 					return
 				}
@@ -618,8 +624,8 @@ func TestDailyBudgetWSMissingUsage(t *testing.T) {
 				_, _, _ = conn.Read(ctx)
 			}))
 			defer upstream.Close()
-			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: s, bills: repository.NewUsageBillingRepository(nil, s.DB)})
-			defer h.clientConn.CloseNow()
+			h := newWSHarnessWithBudget(t, upstream.URL, &wsBudgetFixture{store: s, bills: testutil.NewUsageBillingRepository(s.DB)})
+			defer closeBudgetWS(h.clientConn)
 			require.NoError(t, h.clientConn.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","input":"test"}`)))
 			for _, event := range []string{"response.output_text.delta", "response.completed"} {
 				_, data, err := h.clientConn.Read(ctx)
@@ -729,8 +735,8 @@ func TestDailyBudgetMeterIntegrity(t *testing.T) {
 				fmt.Fprint(w, resp)
 			}))
 			defer server.Close()
-			h := newWSHarnessWithBudget(t, server.URL, &wsBudgetFixture{store: s, bills: repository.NewUsageBillingRepository(nil, s.DB)})
-			defer h.clientConn.CloseNow()
+			h := newWSHarnessWithBudget(t, server.URL, &wsBudgetFixture{store: s, bills: testutil.NewUsageBillingRepository(s.DB)})
+			defer closeBudgetWS(h.clientConn)
 			for i := 0; i < 3; i++ {
 				k := *h.apiKey
 				w := httptest.NewRecorder()

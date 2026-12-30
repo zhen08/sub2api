@@ -1403,7 +1403,7 @@ func mergeOpenAIUsageNonZero(dst *OpenAIUsage, src OpenAIUsage) {
 	}
 	if openAIUsageHasTokens(&src) {
 		// Some providers send input and output in separate progressive frames.
-		dst.incompleteMeter = src.incompleteMeter && !(max(dst.InputTokens, src.InputTokens) > 0 && max(dst.OutputTokens, src.OutputTokens) > 0)
+		dst.incompleteMeter = src.incompleteMeter && (max(dst.InputTokens, src.InputTokens) <= 0 || max(dst.OutputTokens, src.OutputTokens) <= 0)
 	}
 	if src.InputTokens > 0 {
 		dst.InputTokens = src.InputTokens

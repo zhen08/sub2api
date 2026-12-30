@@ -59,7 +59,7 @@ func (c *Call) arm(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ym-budget:'||$1::text,0))`, fmt.Sprint(c.UID)); err != nil {
 		return err
 	}

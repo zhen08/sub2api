@@ -28,19 +28,27 @@ func (c *Call) Ready() bool {
 }
 
 func (c *Call) readyAt(path string, now time.Time) bool {
-	if !filepath.IsAbs(path) || now.Before(c.checkedAt) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || now.Before(c.checkedAt) {
 		return false
 	}
 	const max = 4096
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > max {
-		return false
-	}
-	f, err := os.Open(path)
+	// Resolve both lookups under one directory handle, even if the monitor
+	// atomically replaces the directory between checks.
+	dir, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = dir.Close() }()
+	name := filepath.Base(path)
+	info, err := dir.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > max {
+		return false
+	}
+	f, err := dir.Open(name)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
 	current, err := f.Stat()
 	if err != nil || !os.SameFile(info, current) || current.Mode().Perm()&0022 != 0 {
 		return false

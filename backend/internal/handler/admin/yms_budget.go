@@ -101,7 +101,7 @@ func (h *YunMoStarIntegrationHandler) Budget(c *gin.Context) {
 				err = e
 				break
 			}
-			defer tx.Rollback()
+			defer func() { _ = tx.Rollback() }()
 			raw, _ := json.Marshal(unique)
 			var n int
 			err = tx.QueryRowContext(ctx, `WITH incoming AS (SELECT * FROM jsonb_to_recordset($1) AS x(external_id text, uid bigint, client text)),

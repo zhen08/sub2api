@@ -3,6 +3,7 @@ package assistantwire
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ func TestAssistantReadiness(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, raw, 0600))
 	}
 	write(first)
+	require.False(t, c.readyAt(filepath.Dir(path)+"/./"+filepath.Base(path), now))
 	require.True(t, c.readyAt(path, now))
 	require.True(t, c.readyAt(path, now.Add(10*time.Second)))
 	require.False(t, c.readyAt(path, now.Add(time.Second)), "clock moved backward")
