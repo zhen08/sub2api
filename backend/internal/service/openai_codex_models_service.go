@@ -251,6 +251,7 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 	if err != nil {
 		return nil, nil, err
 	}
+	visible = publicCatalogAccounts(visible)
 	catalog = visible
 	groupAccounts, listErr := repo.ListModelAvailabilityCandidates(
 		ctx,
@@ -276,7 +277,7 @@ func loadCodexGroupCatalogAccounts(ctx context.Context, repo AccountRepository, 
 	if listErr != nil {
 		return visible, catalog, nil
 	}
-	return visible, groupAccounts, nil
+	return visible, publicCatalogAccounts(groupAccounts), nil
 }
 
 func openAIConfiguredCodexModelIDs(accounts []Account) []string {

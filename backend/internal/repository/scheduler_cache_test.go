@@ -39,6 +39,11 @@ func TestFilterSchedulerCredentialsKeepsGeminiExplicitCacheKeys(t *testing.T) {
 	require.NotContains(t, filtered, "service_account_json")
 }
 
+func TestSchedulerMetadataAccountKeepsAssistantIsolation(t *testing.T) {
+	metadata := buildSchedulerMetadataAccount(service.Account{Extra: map[string]any{"yms_assistant_only": true}})
+	require.Equal(t, true, metadata.Extra["yms_assistant_only"])
+}
+
 func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 	account := service.Account{
 		ID:       24,

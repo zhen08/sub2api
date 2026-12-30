@@ -1624,7 +1624,7 @@ func (s *OpenAIGatewayService) AssistantPriceAllowed(ctx context.Context, k *API
 		return call.Model != assistantwire.SparkModel && p.InputPricePerToken > 0 && p.OutputPricePerToken > 0
 	}
 	if call.Model != assistantwire.SparkModel || call.Route.Platform != PlatformOpenAI || r.Source != PricingSourceGroup ||
-		len(k.Group.ModelPricing) != 1 || k.Group.LongContextPricingEnabled {
+		!k.Group.IsExclusive || len(k.Group.ModelPricing) != 1 || k.Group.LongContextPricingEnabled {
 		return false
 	}
 	card := k.Group.ModelPricing[0]

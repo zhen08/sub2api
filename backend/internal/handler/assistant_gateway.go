@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,7 @@ import (
 func AssistantAuth(g *assistantwire.Gate) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
+		ip.SetForwardedIPSettings(c, false, nil)
 		ctx, err := g.Authenticate(c.Request, c.Param("sendID"))
 		if err != nil {
 			c.AbortWithStatus(http.StatusForbidden)
@@ -43,7 +45,8 @@ func AssistantAuth(g *assistantwire.Gate) gin.HandlerFunc {
 }
 
 // AssistantRequest is used only on the three private routes. No inference
-// result is released until the matching daily ticket and native bill exist.
+// result is released until the matching daily settlement and idempotency record exist.
+// In simple mode these prove budget accounting, never a wallet debit.
 func (h *OpenAIGatewayHandler) AssistantRequest(db *sql.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
@@ -77,7 +80,8 @@ func (h *OpenAIGatewayHandler) AssistantRequest(db *sql.DB) gin.HandlerFunc {
 			c.JSON(http.StatusOK, receipt)
 			return
 		}
-		if key.Budget == nil || key.Budget.DB != db || !service.HasDailyBudget(ctx) || !key.IsActive() {
+		if key.Budget == nil || key.Budget.DB != db || !service.HasDailyBudget(ctx) ||
+			!key.IsActive() || key.IsExpired() || key.IsQuotaExhausted() {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

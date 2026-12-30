@@ -51,7 +51,7 @@ const (
 // CompositeAccountClaimStrength 返回 account 在「配置态」对 model 的声明强度。
 // 只依赖持久化配置（mapping / 平台 / 目录），不读取限流等瞬态运行状态。
 func CompositeAccountClaimStrength(account *Account, model string) CompositeClaimStrength {
-	if account == nil {
+	if !account.allowsPublicScheduling() {
 		return CompositeClaimNone
 	}
 	model = strings.TrimSpace(model)

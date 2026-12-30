@@ -44,6 +44,9 @@ jobs:
       - name: Integration tests
         working-directory: backend
         run: make test-integration
+      - name: Isolated assistant gateway with real Wire, PostgreSQL, Redis and mock TLS
+        working-directory: backend
+        run: sh scripts/test-assistant-isolated.sh
 
   call-audit-monitoring:
     runs-on: ubuntu-latest

@@ -68,16 +68,32 @@ func (c *Call) arm(ctx context.Context) error {
 	if !c.Ready() {
 		return ErrDenied
 	}
+	if c.Route.Free {
+		// The zero price applies to the whole group. Recheck live bindings
+		// instead of assuming that an exclusive group has only one key.
+		var soleKey bool
+		err = tx.QueryRowContext(ctx, `SELECT count(*)=1 AND min(id)=$2
+ FROM api_keys WHERE group_id=$1 AND deleted_at IS NULL`, c.Route.GroupID, c.Route.KeyID).Scan(&soleKey)
+		if err != nil {
+			return err
+		}
+		if !soleKey {
+			return ErrDenied
+		}
+	}
 	attempt := uuid.NewString()
 	err = tx.QueryRowContext(ctx, `UPDATE yms_assistant_sends AS s SET phase='armed',reason='in_flight',
   attempt_id=$3,ticket=$4,changed_at=clock_timestamp()
  FROM yms_budget_entries e JOIN yms_budget_policy p ON p.uid=e.uid
+ JOIN yms_budget_daily d ON d.uid=e.uid AND d.day=e.day
  WHERE s.send_id=$1 AND s.gateway_id=$2 AND s.phase='pending'
  AND s.key_id=$5 AND s.uid=$6 AND s.account_id=$7 AND s.model=$8 AND s.epoch=$9 AND s.request_digest=$10
  AND e.id=$4 AND e.key_id=s.key_id AND e.uid=s.uid AND e.requested=s.model
  AND e.day=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
  AND e.state='held' AND e.lease>clock_timestamp() AND e.reserved>0
  AND p.mode='limited' AND NOT p.disabled AND p.draining IS NULL
+ AND d.spent+e.reserved<=p.cap AND NOT yms_budget_unposted(e.uid,e.day)
+ AND NOT yms_budget_review_required(e.uid,e.day)
  AND $11::timestamptz>clock_timestamp()+interval '8 seconds'
  AND ($12::boolean OR ($13::timestamptz<=clock_timestamp() AND clock_timestamp()<$14::timestamptz))
  RETURNING s.attempt_id`, c.SendID, c.GatewayID, attempt, t.ID, c.Route.KeyID, c.UID, c.Route.AccountID, c.Model, c.Epoch, c.Digest, c.Deadline, c.observedAt.IsZero(), c.observedAt, c.expiresAt).Scan(&attempt)
@@ -142,11 +158,13 @@ func (c *Call) Read(ctx context.Context) (Receipt, error) {
  FROM yms_budget_entries e
  WHERE s.send_id=$1 AND s.attempt_id=$2 AND s.phase IN ('armed','unknown','settled')
  AND e.id=s.ticket AND e.uid=s.uid AND e.key_id=s.key_id AND e.requested=s.model
- AND e.state='settled' AND e.cny IS NOT NULL AND NOT e.meter_missing
+ AND e.state='settled' AND e.model=s.model AND NOT e.meter_missing AND NOT e.needs_review
+ AND (($3 AND s.model=$4 AND e.usd=0 AND e.cny=0)
+   OR (NOT $3 AND s.model<>$4 AND e.usd>0 AND e.cny>0))
  AND e.uncached+e.cached+e.written=s.prompt_tokens AND e.output=s.completion_tokens
  AND (EXISTS(SELECT FROM usage_billing_dedup b WHERE b.api_key_id=s.key_id AND b.request_id='client:'||s.gateway_id::text)
  OR EXISTS(SELECT FROM usage_billing_dedup_archive b WHERE b.api_key_id=s.key_id AND b.request_id='client:'||s.gateway_id::text))
- RETURNING s.phase,s.reason`, r.SendID, r.AttemptID).Scan(&r.Phase, &r.Reason)
+ RETURNING s.phase,s.reason`, r.SendID, r.AttemptID, c.Route.Free, SparkModel).Scan(&r.Phase, &r.Reason)
 		if err != nil && err != sql.ErrNoRows {
 			return Receipt{}, err
 		}

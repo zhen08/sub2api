@@ -69,9 +69,16 @@ func TestAssistantSealAndArm(t *testing.T) {
 			require.NoError(t, control.Seal(ctx, 0))
 			armErr = c.arm(ctx)
 			require.Error(t, armErr)
-		case 1:
+		case 1, 3:
 			armErr = c.arm(ctx)
 			require.NoError(t, armErr)
+			require.NoError(t, control.Seal(ctx, 0))
+		case 2:
+			// A different request settled while this admission was waiting.
+			_, err = b.ExecContext(ctx, "UPDATE yms_budget_daily SET spent=100 WHERE uid=$1", uid)
+			require.NoError(t, err)
+			armErr = c.arm(ctx)
+			require.ErrorIs(t, armErr, sql.ErrNoRows)
 			require.NoError(t, control.Seal(ctx, 0))
 		default:
 			seal := make(chan error, 1)
@@ -85,11 +92,37 @@ func TestAssistantSealAndArm(t *testing.T) {
 			require.Equal(t, "armed", r.Phase)
 			require.Equal(t, c.AttemptID, r.AttemptID)
 			require.Equal(t, int32(1), ticket.Dispatched.Load())
+			if n == 3 {
+				c.Status, c.Prompt, c.Completion = 200, 11, 7
+				require.NoError(t, c.recordMeter(ctx))
+			}
 			require.NoError(t, c.Finish(ctx, 502))
 			require.NoError(t, control.Seal(ctx, 0))
 			r, err = control.Read(ctx)
 			require.NoError(t, err)
 			require.Equal(t, "unknown", r.Phase)
+			if n == 3 {
+				// Only a matching daily posting AND a dedup record are evidence.
+				// A zero posting for a paid route is never a successful settlement.
+				_, err = b.ExecContext(ctx, `UPDATE yms_budget_entries SET state='settled',uncached=11,output=7,usd=1,cny=1 WHERE id=$1`, ticket.ID)
+				require.NoError(t, err)
+				r, err = control.Read(ctx)
+				require.NoError(t, err)
+				require.Equal(t, "unknown", r.Phase)
+				_, err = b.ExecContext(ctx, "UPDATE yms_budget_entries SET usd=0,cny=0 WHERE id=$1", ticket.ID)
+				require.NoError(t, err)
+				_, err = b.ExecContext(ctx, `INSERT INTO usage_billing_dedup_archive(request_id,api_key_id,request_fingerprint,created_at)
+				   VALUES($1,3,repeat('a',64),now())`, "client:"+c.GatewayID)
+				require.NoError(t, err)
+				r, err = control.Read(ctx)
+				require.NoError(t, err)
+				require.Equal(t, "unknown", r.Phase)
+				_, err = b.ExecContext(ctx, "UPDATE yms_budget_entries SET usd=1,cny=1 WHERE id=$1", ticket.ID)
+				require.NoError(t, err)
+				r, err = control.Read(ctx)
+				require.NoError(t, err)
+				require.Equal(t, "settled", r.Phase)
+			}
 		} else {
 			require.ErrorIs(t, armErr, sql.ErrNoRows)
 			require.Equal(t, "sealed_no_send", r.Phase)

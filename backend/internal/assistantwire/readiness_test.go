@@ -65,6 +65,9 @@ func TestAssistantFreeScope(t *testing.T) {
 	}
 	require.NoError(t, load(map[string]Route{SparkModel: free}))
 	require.ErrorIs(t, load(map[string]Route{"other": free}), ErrDenied)
+	paid := free
+	paid.Free = false
+	require.ErrorIs(t, load(map[string]Route{SparkModel: paid}), ErrDenied)
 	wrong := free
 	wrong.Platform = "kimi"
 	require.ErrorIs(t, load(map[string]Route{SparkModel: wrong}), ErrDenied)

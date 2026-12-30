@@ -64,6 +64,7 @@ func TestAssistantPrivateGateway(t *testing.T) {
 	require.NoError(t, db.QueryRow("SELECT current_setting('listen_addresses')='' AND current_setting('data_directory')='/work/g/db' AND inet_server_addr() IS NULL").Scan(&isolated))
 	require.True(t, isolated)
 	_, err = db.Exec(`CREATE TABLE users(id bigint PRIMARY KEY,balance numeric(20,8),updated_at timestamptz,deleted_at timestamptz);
+ CREATE TABLE api_keys(id bigint PRIMARY KEY,group_id bigint,deleted_at timestamptz);
  INSERT INTO yms_budget_fx(effective,rate) VALUES ('2000-01-01',1)`)
 	require.NoError(t, err)
 	gin.SetMode(gin.TestMode)
@@ -76,6 +77,10 @@ func TestAssistantPrivateGateway(t *testing.T) {
 			}
 			if scenario == "wrong_price" || scenario == "not_ready" || scenario == "expired" || scenario == "unpriced" || scenario == "qwen" {
 				model, platform = "qwen4-35b-a3b-nvfp4", service.PlatformOpenAI
+			}
+			if scenario == "qwen" {
+				_, err := db.Exec("INSERT INTO api_keys(id,group_id) VALUES($1,41011)", uid)
+				require.NoError(t, err)
 			}
 			_, err := db.Exec("INSERT INTO users(id,balance) VALUES($1,100)", uid)
 			require.NoError(t, err)
@@ -125,7 +130,7 @@ func TestAssistantPrivateGateway(t *testing.T) {
 				}
 				t.Setenv("YMS_ASSISTANT_QWEN_READY_FILE", file)
 			}
-			group := &service.Group{ID: 41011, Platform: platform, Status: service.StatusActive, Hydrated: true, RateMultiplier: 1}
+			group := &service.Group{ID: 41011, IsExclusive: platform == service.PlatformOpenAI, Platform: platform, Status: service.StatusActive, Hydrated: true, RateMultiplier: 1}
 			if scenario == "wrong_price" || scenario == "other_free" || scenario == "deepseek" || scenario == "qwen" || scenario == "not_ready" || scenario == "expired" {
 				// A synthetic explicit group price, never a guessed family rate.
 				price := 0.000001
@@ -134,15 +139,15 @@ func TestAssistantPrivateGateway(t *testing.T) {
 				}
 				group.ModelPricing = []service.ChannelModelPricing{{Platform: platform, Models: []string{model}, BillingMode: service.BillingModeToken, InputPrice: &price, OutputPrice: &price}}
 			}
-			key := &service.APIKey{ID: uid, UserID: uid, GroupID: &group.ID, Status: service.StatusActive, Group: group,
-				User: &service.User{ID: uid, Source: service.YunMoStarSource, SourceID: fmt.Sprint(uid), Concurrency: 2, Balance: 100, Status: service.StatusActive}}
-			cfg := &config.Config{}
+			key := &service.APIKey{ID: uid, Tags: []string{assistantwire.KeyTag}, UserID: uid, GroupID: &group.ID, Status: service.StatusActive, Group: group,
+				User: &service.User{ID: uid, AllowedGroups: []int64{group.ID}, Source: service.YunMoStarSource, SourceID: fmt.Sprint(uid), Concurrency: 2, Balance: 100, Status: service.StatusActive}}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
 			cfg.Default.RateMultiplier = 1
 			api := service.NewAPIKeyService(&assistantKeys{wsBudgetKeys{k: key}}, nil, nil, nil, nil, nil, cfg)
 			api.Budget = &aibudget.Store{DB: db}
 			a := poolKimiAccount(1, group.ID, 0)
 			a.Platform = platform
-			a.Extra = map[string]any{"openai_responses_supported": false}
+			a.Extra = map[string]any{"openai_responses_supported": false, service.AssistantOnlyExtraKey: platform == service.PlatformOpenAI}
 			a.Credentials["base_url"] = provider.URL + "/v1"
 			a.Credentials["model_mapping"] = map[string]any{model: model}
 			accounts := []service.Account{*a}
@@ -153,8 +158,8 @@ func TestAssistantPrivateGateway(t *testing.T) {
 			bills := testutil.NewUsageBillingRepository(db)
 			pricing := service.NewBillingService(cfg, nil)
 			gateway := service.NewOpenAIGatewayService(repo, &compositePoolUsageLogRepo{}, bills, nil, nil, nil, nil, cfg, nil, nil, pricing, nil, nil, nil, service.NewDeferredService(nil, nil, 0), nil, nil, service.NewModelPricingResolver(nil, pricing), nil, nil, service.NewSettingService(&userPolicyHandlerSettings{values: map[string]string{}}, cfg), nil)
-			// Omit Redis eligibility lookups. Standard mode still executes Apply on PostgreSQL.
-			cache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, &config.Config{RunMode: config.RunModeSimple}, nil)
+			// Keep the billing, eligibility and auth paths in the same run mode.
+			cache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 			defer cache.Stop()
 			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(&assistantSlots{full: scenario == "local429"}), cache, api, nil, nil, nil, nil, cfg)
 			router := gin.New()
@@ -210,9 +215,9 @@ func TestAssistantPrivateGateway(t *testing.T) {
 				require.Equal(t, "settled", receipt.Phase)
 				require.Equal(t, 18, receipt.Total)
 				require.Equal(t, 1, billed)
-				var deducted bool
-				require.NoError(t, db.QueryRow("SELECT balance<100 FROM users WHERE id=$1", uid).Scan(&deducted))
-				require.Equal(t, scenario != "qwen", deducted)
+				var unchanged bool
+				require.NoError(t, db.QueryRow("SELECT balance=100 FROM users WHERE id=$1", uid).Scan(&unchanged))
+				require.True(t, unchanged, "simple mode must not debit wallets")
 				if scenario == "qwen" {
 					var free bool
 					require.NoError(t, db.QueryRow(`SELECT u.balance=100 AND d.spent=0 AND e.usd=0 AND e.cny=0 AND e.uncached=11 AND e.output=7 AND e.state='settled'

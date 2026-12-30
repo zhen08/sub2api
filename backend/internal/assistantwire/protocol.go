@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,6 +75,9 @@ func Load() (*Gate, error) {
 			u.RawPath != "" || !strings.HasSuffix(u.Path, "/chat/completions") {
 			return nil, ErrDenied
 		}
+		if m == SparkModel && !r.Free {
+			return nil, ErrDenied
+		}
 		if r.Free {
 			if m != SparkModel || r.Platform != "openai" {
 				return nil, ErrDenied
@@ -118,6 +122,9 @@ type Call struct {
 type callKey struct{}
 
 func From(ctx context.Context) *Call {
+	if ctx == nil {
+		return nil
+	}
 	c, _ := ctx.Value(callKey{}).(*Call)
 	return c
 }
@@ -231,18 +238,14 @@ func (c *Call) BodyOK(b []byte) bool {
 		len(fields["messages"]) > 2 && fields["messages"][0] == '['
 }
 
-// AllowsKey keeps dedicated credentials off ordinary gateway endpoints.
-func (g *Gate) AllowsKey(ctx context.Context, id int64) bool {
-	if g == nil {
-		return From(ctx) == nil
-	}
+// A dedicated key must remain private even during maintenance or a bad TLS
+// rollout. Route configuration alone must never repurpose an existing key.
+const KeyTag = "purpose:hermes-assistant-v1"
+
+func AllowsKey(ctx context.Context, id int64, tags []string) bool {
+	dedicated := slices.Contains(tags, KeyTag)
 	if c := From(ctx); c != nil {
-		return c.Route.KeyID == id
+		return dedicated && c.Route.KeyID == id
 	}
-	for _, r := range g.routes {
-		if r.KeyID == id {
-			return false
-		}
-	}
-	return true
+	return !dedicated
 }

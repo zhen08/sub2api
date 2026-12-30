@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/cespare/xxhash/v2"
 	"github.com/gin-gonic/gin"
 )
@@ -120,7 +121,8 @@ func (s *OpenAIGatewayService) openAIStickyLegacyTTL(ttl time.Duration) time.Dur
 }
 
 func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string) (int64, error) {
-	if s == nil || s.cache == nil {
+	// Assistant routes pin their own account and must leave public affinity intact.
+	if s == nil || s.cache == nil || (ctx != nil && assistantwire.From(ctx) != nil) {
 		return 0, nil
 	}
 
@@ -152,7 +154,7 @@ func (s *OpenAIGatewayService) getStickySessionAccountID(ctx context.Context, gr
 }
 
 func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, groupID *int64, sessionHash string, accountID int64, ttl time.Duration) error {
-	if s == nil || s.cache == nil || accountID <= 0 {
+	if s == nil || s.cache == nil || accountID <= 0 || (ctx != nil && assistantwire.From(ctx) != nil) {
 		return nil
 	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)

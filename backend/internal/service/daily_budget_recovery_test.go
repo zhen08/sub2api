@@ -156,7 +156,9 @@ func newRecoveryStore(t *testing.T, ctx context.Context, dsn string) (*aibudget.
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	mig, err := os.ReadFile("../../migrations/253_yunmostar_budget.sql")
 	require.NoError(t, err)
-	_, err = db.Exec(string(mig) + `INSERT INTO yms_budget_clients VALUES('relay-42',15,'codex');`)
+	sends, err := os.ReadFile("../../migrations/254_yunmostar_assistant_sends.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(mig) + string(sends) + `INSERT INTO yms_budget_clients VALUES('relay-42',15,'codex');`)
 	require.NoError(t, err)
 	s := &aibudget.Store{DB: db}
 	_, err = s.Update(ctx, aibudget.Change{Actor: 1, Operation: "fx", Reason: "test", Rate: "7", From: aibudget.Today()})
@@ -165,6 +167,32 @@ func newRecoveryStore(t *testing.T, ctx context.Context, dsn string) (*aibudget.
 	require.NoError(t, err)
 	s.Priced = func(string) bool { return true }
 	return s, schema
+}
+
+func TestDailyBudgetCleanupPreservesAssistantReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newRecoveryStore(t, ctx, os.Getenv("YMS_TEST_PG"))
+	assistant, ordinary := uuid.NewString(), uuid.NewString()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO yms_budget_entries
+ (id,uid,day,admitted,key_id,client,requested,model,state,usd,cny,uncached,output)
+ SELECT id,15,$1::date-90,now()-interval '90 days',42,'codex','model','model','settled',1,7,11,7
+ FROM (VALUES ($2::uuid),($3::uuid)) AS tickets(id)`, aibudget.Today(), assistant, ordinary)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO yms_assistant_sends
+ (send_id,gateway_id,uid,key_id,account_id,model,epoch,request_digest,phase,reason,attempt_id,ticket,status,prompt_tokens,completion_tokens)
+ VALUES ($1,$2,15,42,1,'model','epoch',repeat('a',64),'settled','settled',$3,$4,200,11,7)`,
+		uuid.NewString(), uuid.NewString(), uuid.NewString(), assistant)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, "UPDATE yms_budget_rollup SET dirty=false")
+	require.NoError(t, err)
+
+	require.NoError(t, replayDaily(ctx, s, nil))
+	var ok bool
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM yms_assistant_sends a JOIN yms_budget_entries e ON a.ticket=e.id WHERE e.id=$1)
+ AND NOT EXISTS(SELECT 1 FROM yms_budget_entries WHERE id=$2)
+ AND EXISTS(SELECT 1 FROM yms_budget_rollup WHERE calls=2 AND cost=14 AND NOT dirty)`, assistant, ordinary).Scan(&ok))
+	require.True(t, ok)
 }
 
 type failingBudgetLedger struct {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -345,6 +346,31 @@ func openAICompositePoolAllowsAccount(ctx context.Context, account *Account) boo
 	return false
 }
 
+// AssistantOnlyExtraKey reserves an upstream account for the private listener.
+const AssistantOnlyExtraKey = "yms_assistant_only"
+
+func (a *Account) allowsPublicScheduling() bool {
+	if a == nil {
+		return false
+	}
+	value, present := a.Extra[AssistantOnlyExtraKey]
+	return !present || value == false
+}
+
+// Authenticated sends pin both the account and its group even when simple
+// mode shares a platform pool. Paid accounts can also serve ordinary traffic,
+// but Spark must be dedicated. Malformed markers disqualify both paths.
+func (a *Account) allowsAssistantScope(ctx context.Context) bool {
+	if ctx != nil {
+		if call := assistantwire.From(ctx); call != nil {
+			r := call.Route
+			return a != nil && a.ID == r.AccountID && a.Platform == r.Platform && a.matchesSchedulingGroup(&r.GroupID) &&
+				(a.getExtraBool(AssistantOnlyExtraKey) || (!r.Free && a.allowsPublicScheduling()))
+		}
+	}
+	return a.allowsPublicScheduling()
+}
+
 // openAISchedulingPlatformMatchesAccount 是调度选号/sticky 的账号平台门：
 // 单平台请求保持原 NormalizeOpenAICompatiblePlatform 相等语义；
 // 池请求改为候选池成员校验（池 immutable，选号/重试不塌缩）。
@@ -479,6 +505,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	if account == nil {
 		return "account_nil"
+	}
+	if !account.allowsAssistantScope(ctx) {
+		return "assistant_scope_mismatch"
 	}
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {

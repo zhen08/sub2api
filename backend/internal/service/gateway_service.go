@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1663,13 +1664,26 @@ func mixedListingModelAllowed(groupPlatform, model string) bool {
 }
 
 func (s *GatewayService) listModelCatalogAccounts(ctx context.Context, groupID *int64) ([]Account, error) {
-	if groupID != nil {
-		return s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+	var accounts []Account
+	var err error
+	switch {
+	case groupID != nil:
+		accounts, err = s.accountRepo.ListSchedulableByGroupID(ctx, *groupID)
+	case s.cfg.SimpleModeGroupIsolationEnabled():
+		accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
+	default:
+		accounts, err = s.accountRepo.ListSchedulable(ctx)
 	}
-	if s.cfg.SimpleModeGroupIsolationEnabled() {
-		return s.accountRepo.ListSchedulableUngroupedByPlatforms(ctx, domain.ConcretePlatformIDs())
+	return publicCatalogAccounts(accounts), err
+}
+
+func publicCatalogAccounts(accounts []Account) []Account {
+	for i := range accounts {
+		if !accounts[i].allowsPublicScheduling() {
+			return slices.DeleteFunc(slices.Clone(accounts), func(a Account) bool { return !a.allowsPublicScheduling() })
+		}
 	}
-	return s.accountRepo.ListSchedulable(ctx)
+	return accounts
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {

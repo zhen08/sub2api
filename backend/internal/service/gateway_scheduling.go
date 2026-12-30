@@ -1365,7 +1365,7 @@ func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
-	if account == nil {
+	if !account.allowsAssistantScope(ctx) {
 		return false
 	}
 	return account.IsSchedulableForModelWithContext(ctx, requestedModel)

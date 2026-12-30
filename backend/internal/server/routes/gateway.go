@@ -6,11 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -233,18 +231,6 @@ func RegisterGatewayRoutes(
 			}
 			next(c)
 		}
-	}
-
-	// The private listener terminates TLS itself. Controls bypass billing
-	// only after service authentication, never on a client-supplied path.
-	if gate, err := assistantwire.Load(); err != nil {
-		log.Print("Assistant gateway disabled due to invalid configuration")
-	} else if gate != nil && cfg.RunMode != config.RunModeSimple && apiKeyService != nil && apiKeyService.Budget != nil && apiKeyService.Budget.DB != nil {
-		assistant := r.Group(assistantwire.Prefix, handler.AssistantAuth(gate), groupBodyLimit, clientRequestID, endpointNorm, gin.HandlerFunc(apiKeyAuth))
-		run := h.OpenAIGateway.AssistantRequest(apiKeyService.Budget.DB)
-		assistant.GET("/sends/:sendID", run)
-		assistant.POST("/sends/:sendID/seal", run)
-		assistant.POST("/chat/completions", groupModelAllowlist, rejectConflictingFields, requireGroupAnthropic, run)
 	}
 
 	// API网关（Claude API兼容）

@@ -359,9 +359,11 @@ func replayDaily(ctx context.Context, s *aibudget.Store, bills UsageBillingRepos
 		return err
 	}
 	// Bounded cleanup only for confirmed, mirrored entries outside retention.
+	// Permanent assistant receipts pin their ticket even after settlement.
 	_, err = s.DB.ExecContext(ctx, `DELETE FROM yms_budget_entries WHERE id IN (
  SELECT e.id FROM yms_budget_entries e JOIN yms_budget_rollup r USING(uid,day,client,model)
  WHERE e.day<$1::date-89 AND e.state='settled' AND NOT r.dirty
+ AND NOT EXISTS(SELECT 1 FROM yms_assistant_sends a WHERE a.ticket=e.id)
  AND NOT EXISTS(SELECT 1 FROM yms_budget_pending p WHERE p.id=e.id)
  AND NOT EXISTS(SELECT 1 FROM yms_budget_events v WHERE v.uid=e.uid AND v.day=e.day AND v.acked_at IS NULL)
  ORDER BY e.day,e.uid,e.id LIMIT 1000)`, aibudget.Today())

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"golang.org/x/sync/singleflight"
@@ -1811,6 +1812,9 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 	if account == nil {
 		return false, "account_nil"
 	}
+	if !account.allowsAssistantScope(ctx) {
+		return false, "assistant_scope_mismatch"
+	}
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !CompositeAccountMeetsClaimTier(ctx, account, publicModel) {
 			return false, "account_model_not_owned"
@@ -2187,6 +2191,20 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapability(
 	platform := PlatformOpenAI
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
+	}
+	// A wrong group or missing dedication is a configuration denial, not a
+	// temporary outage that authorizes the client to try another provider.
+	if call := assistantwire.From(ctx); call != nil {
+		if groupID == nil || *groupID != call.Route.GroupID || platform != call.Route.Platform || requestedModel != call.Model {
+			return nil, OpenAIAccountScheduleDecision{}, assistantwire.ErrDenied
+		}
+		target, err := s.accountRepo.GetByID(ctx, call.Route.AccountID)
+		if err != nil {
+			return nil, OpenAIAccountScheduleDecision{}, err
+		}
+		if !target.allowsAssistantScope(ctx) {
+			return nil, OpenAIAccountScheduleDecision{}, assistantwire.ErrDenied
+		}
 	}
 	return s.selectAccountWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }

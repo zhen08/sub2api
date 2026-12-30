@@ -13,10 +13,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
-	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -192,7 +193,7 @@ func runMainServer(rt *graceful.Runtime) {
 		log.Fatalf("Failed to initialize logger: %v", err)
 	}
 	if cfg.RunMode == config.RunModeSimple {
-		log.Println("WARNING: Running in SIMPLE mode - billing and quota checks are DISABLED")
+		log.Println("WARNING: Running in SIMPLE mode - wallet billing is disabled; configured daily budgets and key windows still apply")
 	}
 
 	buildInfo := handler.BuildInfo{
@@ -225,17 +226,11 @@ func runMainServer(rt *graceful.Runtime) {
 		listenAddr = ln.Addr().String()
 	}
 
-	if gate, err := assistantwire.Load(); err != nil {
-		log.Print("Assistant listener disabled due to invalid gateway configuration")
-	} else if gate != nil && cfg.RunMode != config.RunModeSimple {
-		closeTLS, err := assistantwire.ListenTLS(app.Server.Handler)
-		if err != nil {
-			log.Printf("Assistant TLS listener disabled: %v", err)
-		} else {
-			defer closeTLS()
-		}
+	serveErrCh, stopAssistant, err := app.startGateways(rt.Listener())
+	if err != nil {
+		log.Fatalf("Failed to bind main server: %v", err)
 	}
-	serveErrCh := startHTTPServer(app.Server, rt.Listener())
+	defer stopAssistant()
 	if err := rt.NotifyReady(); err != nil {
 		log.Printf("Warning: failed to notify supervisor of readiness: %v", err)
 	}
@@ -253,12 +248,73 @@ func runMainServer(rt *graceful.Runtime) {
 		}
 	case sig := <-waitShutdownChan(rt):
 		log.Printf("Shutting down server (pid=%d, mode=%d)...", os.Getpid(), sig.Mode)
+		// Release the private socket promptly. The deferred call joins the
+		// same shutdown before cleanup closes database connections.
+		go stopAssistant()
 		if sig.Mode == graceful.ModeBlueGreenDrain {
 			rt.PrepareBlueGreenDrain(app.Server, sig)
 		}
 		shutdownServer(app.Server, cfg.Server, sig, stopBackground)
 		log.Println("Server exited")
 	}
+}
+
+// Bind the main socket first. A bad private bind (including a port collision)
+// may disable the assistant, but must never take down the shared gateway.
+func (app *Application) startGateways(ln net.Listener) (<-chan error, func(), error) {
+	stopAssistant := func() {}
+	if app.Assistant != nil {
+		inherited := ln != nil
+		if ln == nil {
+			var err error
+			ln, err = net.Listen("tcp", app.Server.Addr)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		stopAssistant = sync.OnceFunc(startAssistantListener(app.Assistant.ListenTLS, inherited))
+	}
+	return startHTTPServer(app.Server, ln), stopAssistant, nil
+}
+
+// The supervisor passes only the main socket to a replacement. Its previous
+// worker keeps the private port until READY, so waiting inline would deadlock.
+// Retry only a bind collision. Never replay a request or delay main startup.
+func startAssistantListener(listen func() (func(), error), inherited bool) func() {
+	stop, err := listen()
+	if err == nil {
+		return stop
+	}
+	if !inherited || !errors.Is(err, syscall.EADDRINUSE) {
+		log.Printf("Assistant TLS listener disabled: %v", err)
+		return func() {}
+	}
+	cancel, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for range 100 {
+			select {
+			case <-cancel:
+				return
+			case <-tick.C:
+			}
+			stop, err := listen()
+			if err == nil {
+				log.Print("Assistant TLS listener acquired after handoff")
+				<-cancel
+				stop()
+				return
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				log.Printf("Assistant TLS listener disabled: %v", err)
+				return
+			}
+		}
+		log.Print("Assistant TLS listener disabled: private port still in use after handoff")
+	}()
+	return func() { close(cancel); <-done }
 }
 
 func startHTTPServer(server *http.Server, inherited net.Listener) <-chan error {
