@@ -27,4 +27,7 @@ docker run --rm --network none --user postgres --tmpfs /work:mode=1777 \
     createdb wiretest
     /test/redis-server --bind 127.0.0.1 --daemonize yes --logfile /work/g/redis.log
     /test/server.test -test.run "^TestAssistantWireTLS$" -test.v -test.timeout 2m
+    dropdb wiretest
+    createdb wiretest
+    TEST_EMPLOYEE_ROUTE=1 /test/server.test -test.run "^TestAssistantWireTLS$" -test.v -test.timeout 2m
 '

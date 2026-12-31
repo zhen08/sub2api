@@ -46,7 +46,7 @@ func NewAssistantGateway(cfg *config.Config, h *handler.Handlers, auth middlewar
 		}
 	}
 	limit := middleware.RequestBodyLimit(maxBody, pkghttputil.NewBodyMemoryBudget(cfg.Gateway.RequestBodyMemoryBudgetBytes))
-	assistant := r.Group(assistantwire.Prefix, limit, handler.AssistantAuth(gate), middleware.ClientRequestID(),
+	assistant := r.Group(assistantwire.Prefix, limit, handler.AssistantAuth(gate, keys.Budget.DB), middleware.ClientRequestID(),
 		handler.InboundEndpointMiddleware(), gin.HandlerFunc(auth))
 	run := h.OpenAIGateway.AssistantRequest(keys.Budget.DB)
 	assistant.GET("/sends/:sendID", run)

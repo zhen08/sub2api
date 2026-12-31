@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/aibudget"
+	"github.com/Wei-Shaw/sub2api/internal/assistantwire"
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 )
@@ -133,6 +134,12 @@ func (k *APIKey) ReserveDailyWithPricing(ctx context.Context, model string, esti
 		} else if !errors.Is(e, sql.ErrNoRows) {
 			return nil, ErrBillingServiceUnavailable
 		}
+	}
+	if call := assistantwire.From(ctx); call != nil && call.Employee != 0 {
+		if call.Employee != uid || call.Route.KeyID != k.ID {
+			return nil, aibudget.ErrDisabled
+		}
+		client = "project_assistant"
 	}
 	store := *k.Budget
 	if pricing != nil {

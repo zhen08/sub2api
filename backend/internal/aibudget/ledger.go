@@ -170,6 +170,23 @@ func (s *Store) admitPolicy(ctx context.Context, t *Ticket, m string, estimate f
 	case "draining":
 		return nil, ErrBusy
 	case "unlimited":
+		// Assistant sends need a durable ticket before dispatch even when there
+		// is no cap. A zero reservation distinguishes this from a limited hold.
+		if client == "project_assistant" {
+			if t.FX == 0 {
+				return nil, ErrPrice
+			}
+			if err = ensureDay(ctx, tx, uid, t.Day); err != nil {
+				return nil, err
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO yms_budget_entries(id,uid,day,admitted,key_id,client,requested,model,state,reserved,lease,fx_version)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$7,'held',0,now()+interval '3 minutes',$8)`, t.ID, uid, t.Day, t.At, key, client, model, t.FX)
+			if err != nil {
+				return nil, err
+			}
+			t.Held = true
+			return t, tx.Commit()
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO yms_budget_inflight(id,uid,lease,day,admitted,key_id,client,requested,fx_version)
  VALUES($1,$2,now()+interval '3 minutes',$3,$4,$5,$6,$7,nullif($8::bigint,0))`, t.ID, uid, t.Day, t.At, key, client, model, t.FX)
 		if err != nil {

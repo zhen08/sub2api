@@ -5,6 +5,7 @@ package assistantwire
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -38,6 +39,8 @@ type Route struct {
 	URL       string `json:"url"`
 }
 type Gate struct {
+	issuer *ecdsa.PublicKey
+	scope  string
 	routes map[string]Route
 	secret []byte
 }
@@ -60,6 +63,9 @@ func Load() (*Gate, error) {
 	}
 	secret, _ := hex.DecodeString(hash)
 	g := &Gate{secret: secret}
+	if err := g.loadIssuer(); err != nil {
+		return nil, err
+	}
 	raw := []byte(os.Getenv("YMS_ASSISTANT_ROUTES"))
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -69,7 +75,7 @@ func Load() (*Gate, error) {
 	keys := map[int64]bool{}
 	for m, r := range g.routes {
 		u, err := url.Parse(r.URL)
-		if !identifier.MatchString(m) || keys[r.KeyID] || r.KeyID < 1 || r.GroupID < 1 || r.AccountID < 1 ||
+		if !identifier.MatchString(m) || (g.issuer == nil && (keys[r.KeyID] || r.KeyID < 1)) || (g.issuer != nil && r.KeyID != 0) || r.GroupID < 1 || r.AccountID < 1 ||
 			(r.Platform != "kimi" && r.Platform != "deepseek" && r.Platform != "openai") ||
 			err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 			u.RawPath != "" || !strings.HasSuffix(u.Path, "/chat/completions") {
@@ -108,6 +114,7 @@ type Receipt struct {
 	Total      int    `json:"total_tokens"`
 }
 type Call struct {
+	Employee int64
 	Receipt
 	Route                            Route
 	UID                              int64
@@ -161,6 +168,12 @@ func (g *Gate) Authenticate(r *http.Request, sendPath string) (context.Context, 
 		return nil, ErrDenied
 	}
 	c.Route = route
+	if g.issuer != nil {
+		if err := g.verifyEmployee(c, strings.TrimPrefix(auth, "Bearer "), one("X-Assistant-Deadline")); err != nil {
+			return nil, err
+		}
+		r.Header.Del("Authorization")
+	}
 	if sendPath != "" {
 		if sendPath != c.SendID {
 			return nil, ErrDenied

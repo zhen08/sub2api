@@ -60,7 +60,11 @@ func (c *Call) readyAt(path string, now time.Time) bool {
 	var v readiness
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&v) != nil || !v.Ready || v.Route != c.Route || v.Model != c.Model ||
+	expected := c.Route
+	if c.Employee != 0 {
+		expected.KeyID = 0
+	}
+	if d.Decode(&v) != nil || !v.Ready || v.Route != expected || v.Model != c.Model ||
 		!strings.HasSuffix(v.Observed, "Z") || !strings.HasSuffix(v.Expires, "Z") {
 		return false
 	}

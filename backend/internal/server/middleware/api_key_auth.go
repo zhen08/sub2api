@@ -494,6 +494,11 @@ func abortIfAPIKeyGroupUnavailable(c *gin.Context, apiKey *service.APIKey) bool 
 }
 
 func abortIfAPIKeyGroupNotAllowed(c *gin.Context, apiKey *service.APIKey) bool {
+	// Spark has no per-employee model grant. Only a verified private
+	// delegation and its exact zero-price group may use this exception.
+	if call := assistantwire.From(c.Request.Context()); call != nil && call.Employee > 0 && call.Route.Free && call.Model == assistantwire.SparkModel && apiKey != nil && apiKey.ID == call.Route.KeyID && apiKey.GroupID != nil && *apiKey.GroupID == call.Route.GroupID {
+		return false
+	}
 	if validateAPIKeyGroupAllowed(apiKey) {
 		return false
 	}

@@ -20,7 +20,7 @@ import (
 
 // AssistantAuth precedes API-key authentication. Only this middleware can
 // establish a control context, never a path or a client-supplied marker.
-func AssistantAuth(g *assistantwire.Gate) gin.HandlerFunc {
+func AssistantAuth(g *assistantwire.Gate, stores ...*sql.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		ip.SetForwardedIPSettings(c, false, nil)
@@ -38,6 +38,12 @@ func AssistantAuth(g *assistantwire.Gate) gin.HandlerFunc {
 				return
 			}
 			c.Request.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if call := assistantwire.From(ctx); call.Employee != 0 {
+			if len(stores) != 1 || call.BindEmployee(ctx, stores[0], c.Request) != nil {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
 		}
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
@@ -60,7 +66,7 @@ func (h *OpenAIGatewayHandler) AssistantRequest(db *sql.DB) gin.HandlerFunc {
 			return
 		}
 		uid, err := strconv.ParseInt(key.User.SourceID, 10, 64)
-		if err != nil || uid <= 0 || strconv.FormatInt(uid, 10) != key.User.SourceID {
+		if err != nil || uid <= 0 || (call.Employee != 0 && uid != call.Employee) || strconv.FormatInt(uid, 10) != key.User.SourceID {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

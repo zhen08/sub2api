@@ -3,9 +3,13 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -117,6 +121,25 @@ func TestAssistantWireTLS(t *testing.T) {
 		exec(`INSERT INTO api_keys(id,user_id,key,name,group_id,source,source_id,tags,permissions) VALUES($1,601,$2,$3,$1,'yunmostar',$3,'["purpose:hermes-assistant-v1"]','["openai"]')`, id, "private-"+model, model)
 	}
 	exec(`INSERT INTO api_keys(id,user_id,key,name,group_id) VALUES(2000,601,'ordinary','existing',1001)`)
+	employee := os.Getenv("TEST_EMPLOYEE_ROUTE") == "1"
+	issuer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	scope := strings.Repeat("d", 64)
+	if employee {
+		der, e := x509.MarshalPKIXPublicKey(&issuer.PublicKey)
+		require.NoError(t, e)
+		t.Setenv("YMS_ASSISTANT_ISSUER_SPKI", base64.StdEncoding.EncodeToString(der))
+		t.Setenv("YMS_ASSISTANT_ROUTE_SHA256", scope)
+		for m, v := range routes {
+			v.KeyID = 0
+			routes[m] = v
+		}
+		exec(`UPDATE api_keys SET source='ymp-assistant' WHERE user_id=601 AND id<>2000;
+   INSERT INTO users(id,email,password_hash,source,source_id,balance) VALUES(602,'second@example.invalid','unused','yunmostar','702',0);
+   INSERT INTO user_allowed_groups(user_id,group_id) VALUES(602,1001),(602,1002);
+   INSERT INTO api_keys(user_id,key,name,group_id,source,source_id,tags,permissions)
+   SELECT 602,'second-'||key,name,group_id,source,'second-'||source_id,tags,permissions FROM api_keys WHERE user_id=601 AND source='ymp-assistant'`)
+	}
 	raw, err := json.Marshal(routes)
 	require.NoError(t, err)
 	t.Setenv("YMS_ASSISTANT_ROUTES", string(raw))
@@ -161,6 +184,22 @@ func TestAssistantWireTLS(t *testing.T) {
 			req.Header.Set("X-Assistant-Request-Digest", fmt.Sprintf("%x", sha256.Sum256([]byte(body))))
 			req.Header.Set("X-Assistant-Deadline", time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano))
 		}
+		if employee && base == private && (token == "private-"+model || token == "second" || token == "missing" || token == "tamper") {
+			uid := "701"
+			if token == "second" {
+				uid = "702"
+			}
+			if token == "missing" {
+				uid = "703"
+			}
+			hash := sha256.Sum256([]byte(strings.Join([]string{"yunmostar/assistant/send/v1", uid, scope, id, "test", model, req.Header.Get("X-Assistant-Request-Digest"), req.Header.Get("X-Assistant-Deadline")}, "\n")))
+			sig, e := ecdsa.SignASN1(rand.Reader, issuer, hash[:])
+			require.NoError(t, e)
+			if token == "tamper" {
+				uid = "702"
+			}
+			req.Header.Set("Authorization", "Bearer "+uid+"."+base64.RawURLEncoding.EncodeToString(sig))
+		}
 		resp, err := httpClient.Do(req)
 		require.NoError(t, err)
 		defer resp.Body.Close()
@@ -187,10 +226,18 @@ func TestAssistantWireTLS(t *testing.T) {
 	require.Equal(t, 200, code, body)
 	require.Contains(t, body, "choices")
 	require.Equal(t, int32(1), calls.Load())
-	exec("UPDATE yms_budget_policy SET mode='unlimited',cap=NULL WHERE uid=701")
+	if employee {
+		for _, token := range []string{"missing", "tamper"} {
+			code, _ = call(private, "POST", chat, deep, token, uuid.NewString())
+			require.Equal(t, 403, code)
+		}
+		exec("UPDATE yms_budget_policy SET disabled=true WHERE uid=701")
+	} else {
+		exec("UPDATE yms_budget_policy SET mode='unlimited',cap=NULL WHERE uid=701")
+	}
 	code, _ = call(private, "POST", chat, deep, "private-"+deep, uuid.NewString())
 	require.Equal(t, 403, code)
-	exec("UPDATE yms_budget_policy SET mode='limited',cap=100 WHERE uid=701")
+	exec("UPDATE yms_budget_policy SET mode='limited',cap=100,disabled=false WHERE uid=701")
 	code, _ = call(private, "POST", chat, spark, "private-"+spark, id)
 	require.Equal(t, 503, code)
 	require.Equal(t, int32(1), calls.Load())
@@ -258,6 +305,31 @@ func TestAssistantWireTLS(t *testing.T) {
 		return err == nil && ok
 	}, 5*time.Second, 100*time.Millisecond)
 
+	if employee {
+		// An unknown send for 701 cannot consume 702's budget or block 702.
+		code, _ = call(private, "GET", lookup+id, spark, "second", id)
+		require.Equal(t, 409, code)
+		for _, m := range []string{deep, kimi, spark} {
+			code, body = call(private, "POST", chat, m, "second", uuid.NewString())
+			require.Equal(t, 200, code, body)
+		}
+		var matched bool
+		require.NoError(t, db.QueryRow(`SELECT count(*)=3 AND sum(e.cny)=2*7*0.000018 FROM yms_assistant_sends s JOIN yms_budget_entries e ON e.id=s.ticket JOIN api_keys k ON k.id=s.key_id WHERE e.uid=s.uid AND s.uid=702 AND k.user_id=602 AND e.client='project_assistant' AND s.phase='settled'`).Scan(&matched))
+		require.True(t, matched)
+		exec("INSERT INTO yms_budget_policy(uid,mode,cap) VALUES(702,'limited',0.01);UPDATE yms_budget_daily SET spent=1 WHERE uid=702")
+		code, _ = call(private, "POST", chat, kimi, "second", uuid.NewString())
+		require.Equal(t, 429, code)
+		exec("UPDATE yms_budget_policy SET mode='paused',cap=NULL WHERE uid=702")
+		code, _ = call(private, "POST", chat, spark, "second", uuid.NewString())
+		require.Equal(t, 403, code)
+		exec("UPDATE yms_budget_policy SET mode='unlimited' WHERE uid=702")
+		code, body = call(private, "POST", chat, deep, "second", uuid.NewString())
+		require.Equal(t, 200, code, body)
+		exec("UPDATE users SET status='disabled' WHERE id=602")
+		code, _ = call(private, "POST", chat, deep, "second", uuid.NewString())
+		require.Equal(t, 403, code)
+		require.Equal(t, int32(9), calls.Load())
+	}
 	// A supervised replacement inherits only the public listener. The old
 	// worker still owns the private port until the new worker reports READY.
 	inherited, err := net.Listen("tcp", "127.0.0.1:0")
@@ -280,5 +352,9 @@ func TestAssistantWireTLS(t *testing.T) {
 	code, body = call(private, "GET", lookup+id, spark, "private-"+spark, id)
 	require.Equal(t, 200, code)
 	require.Contains(t, body, `"phase":"settled"`)
-	require.Equal(t, int32(5), calls.Load())
+	if employee {
+		require.Equal(t, int32(9), calls.Load())
+	} else {
+		require.Equal(t, int32(5), calls.Load())
+	}
 }

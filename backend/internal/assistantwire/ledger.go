@@ -68,7 +68,28 @@ func (c *Call) arm(ctx context.Context) error {
 	if !c.Ready() {
 		return ErrDenied
 	}
-	if c.Route.Free {
+	if c.Employee != 0 {
+		if c.Employee != c.UID || t.Client != "project_assistant" {
+			return ErrDenied
+		}
+		var valid bool
+		err = tx.QueryRowContext(ctx, `SELECT true FROM api_keys k JOIN users u ON u.id=k.user_id JOIN groups g ON g.id=k.group_id
+ WHERE k.id=$1 AND k.group_id=$2 AND u.source='yunmostar' AND u.source_id=$3
+ AND k.source='ymp-assistant' AND k.tags @> '["purpose:hermes-assistant-v1"]'::jsonb
+ AND k.status='active' AND k.deleted_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+ AND (k.quota=0 OR k.quota_used<k.quota)
+ AND u.status='active' AND u.deleted_at IS NULL AND g.status='active' AND g.deleted_at IS NULL
+ AND g.platform=$4
+ AND ($5 OR (NOT g.is_exclusive AND NOT u.restrict_public_groups) OR EXISTS
+ (SELECT FROM user_allowed_groups a WHERE a.user_id=u.id AND a.group_id=g.id))
+ AND (NOT $5 OR (g.is_exclusive AND NOT EXISTS(SELECT FROM api_keys other
+ WHERE other.group_id=g.id AND other.deleted_at IS NULL AND (other.source IS DISTINCT FROM 'ymp-assistant'
+ OR NOT other.tags @> '["purpose:hermes-assistant-v1"]'::jsonb))))
+ FOR SHARE OF k,u,g`, c.Route.KeyID, c.Route.GroupID, fmt.Sprint(c.UID), c.Route.Platform, c.Route.Free).Scan(&valid)
+		if err != nil || !valid {
+			return ErrDenied
+		}
+	} else if c.Route.Free {
 		// The zero price applies to the whole group. Recheck live bindings
 		// instead of assuming that an exclusive group has only one key.
 		var soleKey bool
@@ -84,19 +105,19 @@ func (c *Call) arm(ctx context.Context) error {
 	attempt := uuid.NewString()
 	err = tx.QueryRowContext(ctx, `UPDATE yms_assistant_sends AS s SET phase='armed',reason='in_flight',
   attempt_id=$3,ticket=$4,changed_at=clock_timestamp()
- FROM yms_budget_entries e JOIN yms_budget_policy p ON p.uid=e.uid
+ FROM yms_budget_entries e LEFT JOIN yms_budget_policy p ON p.uid=e.uid
  JOIN yms_budget_daily d ON d.uid=e.uid AND d.day=e.day
  WHERE s.send_id=$1 AND s.gateway_id=$2 AND s.phase='pending'
  AND s.key_id=$5 AND s.uid=$6 AND s.account_id=$7 AND s.model=$8 AND s.epoch=$9 AND s.request_digest=$10
  AND e.id=$4 AND e.key_id=s.key_id AND e.uid=s.uid AND e.requested=s.model
  AND e.day=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
- AND e.state='held' AND e.lease>clock_timestamp() AND e.reserved>0
- AND p.mode='limited' AND NOT p.disabled AND p.draining IS NULL
- AND d.spent+e.reserved<=p.cap AND NOT yms_budget_unposted(e.uid,e.day)
- AND NOT yms_budget_review_required(e.uid,e.day)
+ AND e.state='held' AND e.lease>clock_timestamp() AND NOT coalesce(p.disabled,false) AND p.draining IS NULL
+ AND ((e.reserved>0 AND p.mode='limited' AND d.spent+e.reserved<=p.cap
+ AND NOT yms_budget_unposted(e.uid,e.day) AND NOT yms_budget_review_required(e.uid,e.day))
+ OR ($15 AND e.client='project_assistant' AND e.reserved=0 AND coalesce(p.mode,'unlimited')='unlimited'))
  AND $11::timestamptz>clock_timestamp()+interval '8 seconds'
  AND ($12::boolean OR ($13::timestamptz<=clock_timestamp() AND clock_timestamp()<$14::timestamptz))
- RETURNING s.attempt_id`, c.SendID, c.GatewayID, attempt, t.ID, c.Route.KeyID, c.UID, c.Route.AccountID, c.Model, c.Epoch, c.Digest, c.Deadline, c.observedAt.IsZero(), c.observedAt, c.expiresAt).Scan(&attempt)
+ RETURNING s.attempt_id`, c.SendID, c.GatewayID, attempt, t.ID, c.Route.KeyID, c.UID, c.Route.AccountID, c.Model, c.Epoch, c.Digest, c.Deadline, c.observedAt.IsZero(), c.observedAt, c.expiresAt, c.Employee != 0).Scan(&attempt)
 	if err != nil {
 		return err
 	}
