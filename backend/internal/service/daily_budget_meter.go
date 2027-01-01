@@ -1,10 +1,6 @@
 package service
 
-import (
-	"strings"
-
-	"github.com/tidwall/gjson"
-)
+import "github.com/tidwall/gjson"
 
 // Zero and absent counters have different meanings. Keep the evidence in the
 // internal usage value until the daily charge is built, without changing JSON.
@@ -61,28 +57,10 @@ func (c *geminiUsageCounters) meterIncomplete(data []byte, node, cached, thought
 		(c.candidates == 0 && len(gjson.GetBytes(data, "candidates.#.content.parts.0").Array()) > 0)
 }
 
-// Read the original metadata before the compatibility renderer fills in
-// omitted counters with zero or synthesizes a terminal event.
-func (u *ClaudeUsage) observeGeminiLine(line string) {
-	raw, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
-	raw = strings.TrimSpace(raw)
-	if !ok || raw == "" || raw == "[DONE]" {
-		return
-	}
-	if wrapped := gjson.Get(raw, "response"); wrapped.IsObject() {
-		raw = wrapped.Raw
-	}
-	u.observeGeminiMeter([]byte(raw))
-}
-
 // Gemini reports cumulative usage. A content frame without fresh counters
 // invalidates the previous snapshot until a terminal meter arrives.
-func (u *ClaudeUsage) observeGeminiMeter(data []byte) {
-	var counters geminiUsageCounters
-	u.observeGeminiFrame(&counters, data)
-}
-
-func (u *ClaudeUsage) observeGeminiFrame(counters *geminiUsageCounters, data []byte) {
+// Return true only when this frame supplies counters for the renderer.
+func (u *ClaudeUsage) observeGeminiFrame(counters *geminiUsageCounters, data []byte) bool {
 	hasOutput := gjson.GetBytes(data, "candidates.0.content.parts.0").Exists()
 	finished := u.meterFinished || gjson.GetBytes(data, "candidates.0.finishReason").String() != "" ||
 		gjson.GetBytes(data, "promptFeedback.blockReason").String() != ""
@@ -91,11 +69,13 @@ func (u *ClaudeUsage) observeGeminiFrame(counters *geminiUsageCounters, data []b
 	if hasOutput {
 		counters.candidatesValid = false
 	}
-	if next := counters.observe(data); next != nil {
+	next := counters.observe(data)
+	if next != nil {
 		*u = *next
 		u.incompleteMeter = u.incompleteMeter || !finished || (visible && u.OutputTokens == 0)
 	} else if hasOutput || (!u.meterFinished && finished) {
 		u.incompleteMeter = true
 	}
 	u.meterContent, u.meterFinished = visible, finished
+	return next != nil
 }

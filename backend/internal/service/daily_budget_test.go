@@ -91,10 +91,11 @@ func TestDailyBudgetNativeCounters(t *testing.T) {
 	require.True(t, claudeUsageToOpenAIUsage(&a).incompleteMeter)
 	parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"output_tokens":5}}`, &a)
 	require.False(t, a.incompleteMeter)
-	g.observeGeminiMeter([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`))
-	g.observeGeminiMeter([]byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"answer"}]}}]}`))
+	var meterCounters geminiUsageCounters
+	g.observeGeminiFrame(&meterCounters, []byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1}}`))
+	g.observeGeminiFrame(&meterCounters, []byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"answer"}]}}]}`))
 	require.True(t, g.incompleteMeter)
-	g.observeGeminiMeter([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}`))
+	g.observeGeminiFrame(&meterCounters, []byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}`))
 	require.False(t, g.incompleteMeter)
 }
 
